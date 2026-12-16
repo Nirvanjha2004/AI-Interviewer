@@ -1,0 +1,96 @@
+export type ServerEvent =
+  | { type: "session.ready"; session_id: string; sample_rate: number }
+  | { type: "vad.status"; speaking: boolean }
+  | { type: "stt.partial"; turn_id: number; text: string }
+  | { type: "stt.final"; turn_id: number; text: string }
+  | { type: "ai.text_delta"; turn_id: number; text: string }
+  | {
+      type: "audio.chunk";
+      turn_id: number;
+      seq: number;
+      sample_rate: number;
+      pcm_b64: string;
+    }
+  | { type: "audio.clear"; turn_id: number; reason: string }
+  | {
+      type: "metrics.turn";
+      turn_id: number;
+      stt_ms: number;
+      llm_ttft_ms: number;
+      tts_ttfa_ms: number;
+      ttfa_ms: number;
+    };
+
+export class InterviewWSClient {
+  private ws: WebSocket | null = null;
+
+  constructor(
+    private readonly url: string,
+    private readonly onEvent: (ev: ServerEvent) => void,
+    private readonly onStateChange: (
+      state: "disconnected" | "connecting" | "connected" | "error"
+    ) => void
+  ) {}
+
+  connect(): void {
+    if (this.ws) return;
+    this.onStateChange("connecting");
+    const socket = new WebSocket(this.url);
+    socket.binaryType = "arraybuffer";
+
+    socket.onopen = () => {
+      this.onStateChange("connected");
+      socket.send(JSON.stringify({ type: "client.start_session" }));
+    };
+
+    socket.onmessage = (msg) => {
+      if (typeof msg.data === "string") {
+        try {
+          const parsed = JSON.parse(msg.data) as ServerEvent;
+          this.onEvent(parsed);
+        } catch {
+          // Ignore malformed control frames
+        }
+      }
+    };
+
+    socket.onerror = () => {
+      this.onStateChange("error");
+    };
+
+    socket.onclose = () => {
+      this.ws = null;
+      this.onStateChange("disconnected");
+    };
+
+    this.ws = socket;
+  }
+
+  sendAudioChunk(pcm: Int16Array): void {
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      this.ws.send(pcm.buffer);
+    }
+  }
+
+  sendMute(muted: boolean): void {
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      this.ws.send(JSON.stringify({ type: "client.mute", muted }));
+    }
+  }
+
+  sendTextInput(text: string): void {
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      this.ws.send(JSON.stringify({ type: "client.text_input", text }));
+    }
+  }
+
+  disconnect(): void {
+    if (!this.ws) return;
+    if (this.ws.readyState === WebSocket.OPEN) {
+      this.ws.send(JSON.stringify({ type: "client.stop_session" }));
+    }
+    this.ws.close();
+    this.ws = null;
+    this.onStateChange("disconnected");
+  }
+}
