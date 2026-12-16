@@ -94,6 +94,31 @@ class MetricsTurnEvent(BaseModel):
     ttfa_ms: float = Field(ge=0.0)
 
 
+class StageChangedEvent(BaseModel):
+    """Notifies the UI when the 4-room Interview State Machine transitions stages."""
+
+    type: Literal["stage.changed"] = "stage.changed"
+    stage: str
+    topic: str
+    question_index: int = 0
+    total_questions: int = 0
+    reason: str = ""
+
+
+class ScorerTurnEvaluatedEvent(BaseModel):
+    """Emitted asynchronously by the Silent Scorer Agent after grading a candidate turn."""
+
+    type: Literal["scorer.turn_evaluated"] = "scorer.turn_evaluated"
+    evaluation: dict
+
+
+class InterviewScorecardEvent(BaseModel):
+    """Final grounded Interview Report Card emitted at Wrap-Up."""
+
+    type: Literal["interview.scorecard"] = "interview.scorecard"
+    scorecard: dict
+
+
 ServerEvent = Union[
     SessionReadyEvent,
     VADStatusEvent,
@@ -103,4 +128,7 @@ ServerEvent = Union[
     AudioChunkEvent,
     AudioClearEvent,
     MetricsTurnEvent,
+    StageChangedEvent,
+    ScorerTurnEvaluatedEvent,
+    InterviewScorecardEvent,
 ]

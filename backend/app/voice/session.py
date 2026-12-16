@@ -4,7 +4,7 @@ import asyncio
 import base64
 import contextlib
 import uuid
-from typing import Awaitable, Callable, Dict, List, Optional
+from typing import TYPE_CHECKING, Awaitable, Callable, Dict, List, Optional, Set
 
 from app.voice.latency_tracker import LatencyTracker
 from app.voice.llm_base import SentenceChunker, StreamingLLM
@@ -12,20 +12,29 @@ from app.voice.protocol import (
     AITextDeltaEvent,
     AudioChunkEvent,
     AudioClearEvent,
+    InterviewScorecardEvent,
     MetricsTurnEvent,
     STTFinalEvent,
     STTPartialEvent,
+    ScorerTurnEvaluatedEvent,
+    StageChangedEvent,
     VADStatusEvent,
 )
 from app.voice.stt_base import StreamingSTT
 from app.voice.tts_base import StreamingTTS
 from app.voice.vad import VADEventType, VoiceActivityDetector
 
+if TYPE_CHECKING:
+    from app.agents.scorer import ScorerAgent
+    from app.agents.state_machine import InterviewStateMachine
+
 EventEmitter = Callable[[dict], Awaitable[None]]
 
 
 class VoiceSession:
-    """Manages one live Phase 1 voice call: Listening -> Thinking -> Speaking -> Barge-In."""
+    """Manages one live voice call: Listening -> Thinking -> Speaking -> Barge-In,
+    optionally backed by Phase 2's State Machine + async Silent Scorer Agent.
+    """
 
     def __init__(
         self,
@@ -36,6 +45,8 @@ class VoiceSession:
         tts: StreamingTTS,
         latency: Optional[LatencyTracker] = None,
         session_id: Optional[str] = None,
+        state_machine: Optional[InterviewStateMachine] = None,
+        scorer: Optional[ScorerAgent] = None,
     ) -> None:
         self.session_id = session_id or str(uuid.uuid4())
         self._emit = emit
@@ -44,6 +55,8 @@ class VoiceSession:
         self.llm = llm
         self.tts = tts
         self.latency = latency or LatencyTracker()
+        self.state_machine = state_machine
+        self.scorer = scorer
 
         self.history: List[Dict[str, str]] = []
         self.muted: bool = False
@@ -54,11 +67,49 @@ class VoiceSession:
         self._active_spoken_clauses: List[str] = []
         self._cancelled_turn_ids: set[int] = set()
         self._listening_turn_id: int = 0
+        self._bg_tasks: Set[asyncio.Task] = set()
+        self._last_question_asked: str = ""
+        self._scorecard_emitted: bool = False
 
     def set_muted(self, muted: bool) -> None:
         self.muted = muted
         if muted and self.vad.is_speaking:
             self.vad.reset()
+
+    async def send_opening_greeting(self) -> None:
+        """Emit initial INTRO stage and speak the opening greeting when a Prep Sheet is active."""
+        if self.state_machine is None:
+            return
+        await self._emit(
+            StageChangedEvent(
+                stage=self.state_machine.stage.value,
+                topic=self.state_machine.current_topic,
+                question_index=0,
+                total_questions=len(self.state_machine.plan.core_questions),
+                reason="session_started",
+            ).model_dump()
+        )
+        greeting = (
+            self.llm.build_opening_greeting()
+            if hasattr(self.llm, "build_opening_greeting")
+            else "Welcome to your mock interview. Tell me a little about your recent work."
+        )
+        self._last_question_asked = greeting
+        self.history.append({"role": "assistant", "content": greeting})
+        turn_id = 0
+        await self._emit(AITextDeltaEvent(turn_id=turn_id, text=greeting).model_dump())
+
+        seq = 0
+        async for pcm in self.tts.stream_audio(greeting):
+            seq += 1
+            await self._emit(
+                AudioChunkEvent(
+                    turn_id=turn_id,
+                    seq=seq,
+                    sample_rate=self.tts.sample_rate,
+                    pcm_b64=base64.b64encode(pcm).decode("ascii"),
+                ).model_dump()
+            )
 
     async def handle_audio_chunk(self, pcm_bytes: bytes) -> None:
         """Process one incoming 20ms 16kHz mono PCM mic slice."""
@@ -129,6 +180,12 @@ class VoiceSession:
         if task and not task.done():
             await asyncio.wait_for(asyncio.shield(task), timeout=timeout)
 
+    async def wait_background_tasks(self, timeout: float = 5.0) -> None:
+        """Wait for async Silent Scorer tasks to settle."""
+        pending = [t for t in list(self._bg_tasks) if not t.done()]
+        if pending:
+            await asyncio.wait_for(asyncio.gather(*pending, return_exceptions=True), timeout=timeout)
+
     async def close(self) -> None:
         task = self._active_response_task
         if task and not task.done():
@@ -136,6 +193,10 @@ class VoiceSession:
             with contextlib.suppress(asyncio.CancelledError):
                 await task
         self._active_response_task = None
+        for bg in list(self._bg_tasks):
+            if not bg.done():
+                bg.cancel()
+        self._bg_tasks.clear()
         self.is_ai_speaking = False
         await self.stt.close()
 
@@ -143,9 +204,75 @@ class VoiceSession:
         self.current_turn_id += 1
         return self.current_turn_id
 
+    def _spawn_bg_scorer(
+        self,
+        turn_id: int,
+        answered_stage,
+        answered_topic: str,
+        question_asked: str,
+        candidate_answer: str,
+        emit_scorecard_after: bool,
+    ) -> None:
+        if self.scorer is None:
+            return
+
+        async def _run_scorer() -> None:
+            assert self.scorer is not None
+            evaluation = await self.scorer.evaluate_turn(
+                turn_id=turn_id,
+                stage=answered_stage,
+                topic=answered_topic,
+                question=question_asked,
+                candidate_answer=candidate_answer,
+            )
+            if self.state_machine is not None:
+                self.state_machine.record_scorer_evaluation(evaluation)
+            await self._emit(
+                ScorerTurnEvaluatedEvent(evaluation=evaluation.model_dump()).model_dump()
+            )
+            if emit_scorecard_after and not self._scorecard_emitted:
+                self._scorecard_emitted = True
+                scorecard = self.scorer.compile_final_scorecard()
+                await self._emit(
+                    InterviewScorecardEvent(scorecard=scorecard.model_dump()).model_dump()
+                )
+
+        task = asyncio.create_task(_run_scorer())
+        self._bg_tasks.add(task)
+        task.add_done_callback(self._bg_tasks.discard)
+
     async def _start_ai_response(self, turn_id: int, user_text: str) -> None:
         self.history.append({"role": "user", "content": user_text})
         self._active_spoken_clauses = []
+
+        if self.state_machine is not None:
+            answered_stage = self.state_machine.stage
+            answered_topic = self.state_machine.current_topic
+            decision = self.state_machine.advance_after_candidate_turn(user_text)
+
+            if hasattr(self.llm, "set_next_decision"):
+                self.llm.set_next_decision(decision)
+
+            await self._emit(
+                StageChangedEvent(
+                    stage=decision.stage.value,
+                    topic=decision.topic,
+                    question_index=decision.question_index,
+                    total_questions=len(self.state_machine.plan.core_questions),
+                    reason=decision.reason,
+                ).model_dump()
+            )
+
+            # Fire Silent Scorer asynchronously — ZERO milliseconds added to voice TTFA!
+            self._spawn_bg_scorer(
+                turn_id=turn_id,
+                answered_stage=answered_stage,
+                answered_topic=answered_topic,
+                question_asked=self._last_question_asked,
+                candidate_answer=user_text,
+                emit_scorecard_after=decision.should_emit_scorecard,
+            )
+
         self._active_response_task = asyncio.create_task(
             self._run_ai_response(turn_id=turn_id)
         )
@@ -206,6 +333,7 @@ class VoiceSession:
             # Record ONLY what was actually handed to the speaker before any interruption
             spoken_text = " ".join(self._active_spoken_clauses).strip()
             if spoken_text:
+                self._last_question_asked = spoken_text
                 self.history.append({"role": "assistant", "content": spoken_text})
             self._active_spoken_clauses = []
             if self.current_turn_id == turn_id:

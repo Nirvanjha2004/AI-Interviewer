@@ -1,0 +1,160 @@
+from __future__ import annotations
+
+import re
+import uuid
+from typing import List
+
+from app.agents.schemas import CoreQuestion, InterviewPlan
+
+# Common engineering skills we can spot instantly without any external LLM call
+KNOWN_SKILLS = [
+    "Python",
+    "FastAPI",
+    "Django",
+    "PostgreSQL",
+    "Postgres",
+    "Redis",
+    "Kafka",
+    "Docker",
+    "Kubernetes",
+    "AWS",
+    "GCP",
+    "React",
+    "TypeScript",
+    "Node.js",
+    "GraphQL",
+    "WebSockets",
+    "Microservices",
+    "Distributed Systems",
+    "Rate Limiting",
+    "CI/CD",
+    "SQL",
+    "PyTorch",
+    "LLM",
+    "System Design",
+]
+
+
+def _extract_candidate_name(resume_text: str) -> str:
+    first_line = next((ln.strip() for ln in resume_text.splitlines() if ln.strip()), "")
+    if not first_line:
+        return "Candidate"
+    # Handle "Alex Chen - Backend Engineer" or "Alex Chen | Senior Engineer"
+    name = re.split(r"[-|•,:]", first_line)[0].strip()
+    if 1 <= len(name.split()) <= 4 and len(name) <= 45:
+        return name
+    return "Candidate"
+
+
+def _extract_role_title(jd_text: str) -> str:
+    first_line = next((ln.strip() for ln in jd_text.splitlines() if ln.strip()), "")
+    if not first_line:
+        return "Software Engineer"
+    cleaned = re.sub(r"^(role|title|position)\s*:\s*", "", first_line, flags=re.I).strip()
+    return cleaned[:70] if cleaned else "Software Engineer"
+
+
+def _extract_resume_highlights(resume_text: str) -> List[str]:
+    bullets: List[str] = []
+    for line in resume_text.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if stripped.startswith(("-", "*", "•")) or any(
+            verb in stripped.lower() for verb in ("built ", "scaled ", "led ", "designed ", "reduced ")
+        ):
+            clean = stripped.lstrip("-*• ").strip()
+            if len(clean) >= 15:
+                bullets.append(clean[:160])
+    if not bullets:
+        # Fall back to first 3 non-empty lines
+        bullets = [ln.strip()[:160] for ln in resume_text.splitlines() if len(ln.strip()) >= 15][:3]
+    return bullets[:4]
+
+
+def _extract_skills(text: str) -> List[str]:
+    lower = text.lower()
+    found: List[str] = []
+    for skill in KNOWN_SKILLS:
+        if skill.lower() in lower:
+            canonical = "PostgreSQL" if skill == "Postgres" else skill
+            if canonical not in found:
+                found.append(canonical)
+    return found
+
+
+def build_interview_plan(
+    resume_text: str,
+    jd_text: str,
+    plan_id: str | None = None,
+) -> InterviewPlan:
+    """Create a compact, grounded Pre-Interview Prep Sheet before the voice call begins."""
+    candidate_name = _extract_candidate_name(resume_text)
+    role_title = _extract_role_title(jd_text)
+    highlights = _extract_resume_highlights(resume_text)
+
+    jd_skills = _extract_skills(jd_text)
+    resume_skills = _extract_skills(resume_text)
+    if not jd_skills:
+        jd_skills = resume_skills[:4] or ["System Design", "API Reliability", "Debugging"]
+
+    # Prioritize overlapping skills first, then JD-only must-haves
+    overlap = [s for s in jd_skills if s in resume_skills]
+    jd_only = [s for s in jd_skills if s not in overlap]
+    ordered_topics = (overlap + jd_only)[:4]
+
+    core_questions: List[CoreQuestion] = []
+    for idx, topic in enumerate(ordered_topics):
+        anchor = next((h for h in highlights if topic.lower() in h.lower()), None)
+        if anchor:
+            question = (
+                f"On your resume you mentioned: {anchor.rstrip('.')}. "
+                f"Walk me through the trickiest {topic} bottleneck you solved there and what trade-offs you made."
+            )
+        else:
+            question = (
+                f"This {role_title} role relies heavily on {topic}. "
+                f"How would you design and safeguard a production {topic} component under sudden traffic spikes?"
+            )
+        core_questions.append(
+            CoreQuestion(
+                topic=topic,
+                question=question,
+                rubric_bullets=[
+                    f"Explains concrete {topic} architecture decisions and real bottlenecks",
+                    "Discusses measurable trade-offs, failure modes, or latency/cost impact",
+                    "Gives grounded specifics rather than surface-level buzzwords",
+                ],
+                resume_anchor=anchor,
+            )
+        )
+
+    # Always guarantee 3-4 core questions
+    while len(core_questions) < 3:
+        fallback_topic = ["System Reliability", "Testing & Observability", "Trade-off Analysis"][
+            len(core_questions)
+        ]
+        core_questions.append(
+            CoreQuestion(
+                topic=fallback_topic,
+                question=(
+                    f"Tell me about a production incident or tough engineering trade-off you owned "
+                    f"related to {fallback_topic}."
+                ),
+                rubric_bullets=[
+                    "Describes root cause clearly and owns specific engineering actions",
+                    "Explains preventative safeguards added afterward",
+                ],
+            )
+        )
+
+    return InterviewPlan(
+        plan_id=plan_id or str(uuid.uuid4()),
+        role_title=role_title,
+        candidate_name=candidate_name,
+        resume_highlights=highlights,
+        jd_skills=jd_skills[:6],
+        core_questions=core_questions[:4],
+        resume_excerpt=resume_text[:1200],
+        jd_excerpt=jd_text[:1200],
+    )

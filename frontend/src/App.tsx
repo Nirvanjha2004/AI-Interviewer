@@ -1,6 +1,16 @@
 import React, { useEffect, useRef, useState } from "react";
+import { LiveScoreDrawer } from "./components/LiveScoreDrawer";
+import { SetupForm } from "./components/SetupForm";
+import { StageProgressBar } from "./components/StageProgressBar";
 import { MicAudioCapture } from "./lib/audioCapture";
 import { StreamingAudioPlayer } from "./lib/audioPlayer";
+import {
+  buildInterviewWsUrl,
+  FinalScorecard,
+  InterviewPlan,
+  InterviewStageKey,
+  TurnEvaluation,
+} from "./lib/interviewApi";
 import { InterviewWSClient, ServerEvent } from "./lib/wsClient";
 
 interface TranscriptTurn {
@@ -18,7 +28,9 @@ interface LastMetrics {
   ttfaMs: number;
 }
 
-const WS_URL =
+const API_BASE_URL =
+  import.meta.env.VITE_API_URL ?? "http://localhost:8000";
+const WS_BASE_URL =
   import.meta.env.VITE_WS_URL ?? "ws://localhost:8000/ws/interview";
 
 export default function App() {
@@ -34,6 +46,22 @@ export default function App() {
   const [bargeInCount, setBargeInCount] = useState(0);
   const [devText, setDevText] = useState("");
   const [micError, setMicError] = useState<string | null>(null);
+
+  // Phase 2 Multi-Agent Brain state
+  const [plan, setPlan] = useState<InterviewPlan | null>(null);
+  const [stageInfo, setStageInfo] = useState<{
+    stage: InterviewStageKey;
+    topic: string;
+    questionIndex: number;
+    totalQuestions: number;
+  }>({
+    stage: "intro",
+    topic: "Introduction",
+    questionIndex: 0,
+    totalQuestions: 0,
+  });
+  const [evaluations, setEvaluations] = useState<TurnEvaluation[]>([]);
+  const [scorecard, setScorecard] = useState<FinalScorecard | null>(null);
 
   const wsRef = useRef<InterviewWSClient | null>(null);
   const micRef = useRef<MicAudioCapture | null>(null);
@@ -105,6 +133,23 @@ export default function App() {
         });
         break;
 
+      case "stage.changed":
+        setStageInfo({
+          stage: ev.stage,
+          topic: ev.topic,
+          questionIndex: ev.question_index,
+          totalQuestions: ev.total_questions,
+        });
+        break;
+
+      case "scorer.turn_evaluated":
+        setEvaluations((prev) => [...prev, ev.evaluation]);
+        break;
+
+      case "interview.scorecard":
+        setScorecard(ev.scorecard);
+        break;
+
       default:
         break;
     }
@@ -112,8 +157,15 @@ export default function App() {
 
   const startCall = async () => {
     setMicError(null);
+    setTurns([]);
+    setEvaluations([]);
+    setScorecard(null);
+    setBargeInCount(0);
+    setMetrics(null);
+
     playerRef.current = new StreamingAudioPlayer();
-    const client = new InterviewWSClient(WS_URL, handleServerEvent, setConnState);
+    const wsUrl = buildInterviewWsUrl(WS_BASE_URL, plan ? plan.plan_id : null);
+    const client = new InterviewWSClient(wsUrl, handleServerEvent, setConnState);
     wsRef.current = client;
     client.connect();
 
@@ -126,7 +178,7 @@ export default function App() {
       );
     } catch {
       setMicError(
-        "Microphone permission unavailable — you can still test the live WebSocket & TTS loop using the quick-test bar below."
+        "Microphone permission unavailable — you can still test the live Multi-Agent Voice Loop using the quick-test bar below."
       );
     }
   };
@@ -164,8 +216,11 @@ export default function App() {
     <main className="studio-shell">
       <header className="studio-header">
         <div className="studio-title">
-          <h1>Voice Mock Interviewer — Phase 1</h1>
-          <p>Live WebSocket Voice Loop · VAD · Streaming STT/TTS · Barge-In</p>
+          <h1>Voice Mock Interviewer — Phase 2</h1>
+          <p>
+            Live Voice Loop · 4-Stage State Machine · Resume/JD Grounded
+            Interviewer & Async Silent Scorer
+          </p>
         </div>
 
         <div className="metrics-strip">
@@ -188,6 +243,24 @@ export default function App() {
         </div>
       </header>
 
+      <SetupForm
+        apiBaseUrl={API_BASE_URL}
+        plan={plan}
+        disabled={isConnected}
+        onPlanReady={setPlan}
+      />
+
+      {plan && (
+        <StageProgressBar
+          stage={stageInfo.stage}
+          topic={stageInfo.topic}
+          questionIndex={stageInfo.questionIndex}
+          totalQuestions={
+            stageInfo.totalQuestions || plan.core_questions.length
+          }
+        />
+      )}
+
       <section className="control-card">
         <div className="mic-status">
           <div className={`vad-orb ${vadSpeaking ? "speaking" : ""}`}>
@@ -199,7 +272,9 @@ export default function App() {
                 ? "Server VAD hears your voice"
                 : isConnected
                 ? "Listening for speech..."
-                : "Ready to connect"}
+                : plan
+                ? `Prep Sheet ready for ${plan.role_title}`
+                : "Generate a Prep Sheet above (or start a freeform voice test)"}
             </strong>
             <div className="meter-track" aria-label="Microphone volume meter">
               <div
@@ -217,7 +292,11 @@ export default function App() {
               onClick={startCall}
               disabled={connState === "connecting"}
             >
-              {connState === "connecting" ? "Connecting..." : "Start Call"}
+              {connState === "connecting"
+                ? "Connecting..."
+                : plan
+                ? "Start Grounded Interview"
+                : "Start Freeform Call"}
             </button>
           ) : (
             <>
@@ -239,8 +318,9 @@ export default function App() {
       <section className="transcript-card" aria-label="Live conversation transcript">
         {turns.length === 0 && !partialCaption && (
           <p style={{ color: "#64748b", fontSize: "0.92rem" }}>
-            Click <strong>Start Call</strong> and speak into your microphone. Try
-            interrupting the AI mid-sentence to test instant Barge-In!
+            Load a sample Resume & JD (or upload your own), click{" "}
+            <strong>Generate Interview Prep Sheet</strong>, then start the call
+            to experience the 4-stage mock interview with background scoring.
           </p>
         )}
 
@@ -264,7 +344,7 @@ export default function App() {
       <form className="dev-input-row" onSubmit={sendQuickText}>
         <input
           type="text"
-          placeholder="Optional quick-test: type an answer while connected to hear streaming TTS..."
+          placeholder="Optional quick-test: type an answer while connected (try a vague 5-word answer to trigger Follow-Up!)..."
           value={devText}
           onChange={(e) => setDevText(e.target.value)}
           disabled={!isConnected}
@@ -277,6 +357,10 @@ export default function App() {
           Send Turn
         </button>
       </form>
+
+      {(plan || evaluations.length > 0 || scorecard) && (
+        <LiveScoreDrawer evaluations={evaluations} scorecard={scorecard} />
+      )}
     </main>
   );
 }

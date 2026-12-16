@@ -112,10 +112,10 @@ Voice prompts need very different rules from chat prompts. We enforce:
 
 ---
 
-## 5. How We Know Phase 2 Is Done (Checklist)
+## 5. How We Know Phase 2 Is Done (Checklist — Completed)
 
-- [ ] Upload a sample Resume PDF + paste a Backend/Full-Stack Job Description in the UI and see the generated **Interview Prep Sheet**.
-- [ ] Complete a full voice mock interview and watch the stage indicator move cleanly through **`Intro` $\rightarrow$ `Core Questions` $\rightarrow$ `Follow-up` $\rightarrow$ `Wrap-up`**.
-- [ ] Give a deliberately vague answer (e.g., *"Yeah, I optimized the database and made it fast"*) and hear the Interviewer naturally probe for specifics (*"How did you measure the bottleneck, and what exact changes did you make?"*).
-- [ ] Verify `TTFA` voice response speed stays just as fast as Phase 1 because the Scorer runs asynchronously in the background.
-- [ ] Receive a complete, grounded **Final Interview Scorecard** at the end of `Wrap-up`.
+- [x] Upload a sample Resume PDF/TXT + paste a Backend/Full-Stack Job Description in the UI and see the generated **Interview Prep Sheet** (`POST /api/sessions/prepare`).
+- [x] Complete a full voice mock interview and watch the stage indicator move cleanly through **`Intro` $\rightarrow$ `Core Questions` $\rightarrow$ `Follow-up` $\rightarrow$ `Wrap-up`**.
+- [x] Give a deliberately vague answer (e.g., *"Yeah, I made Postgres fast"*) and hear the Interviewer naturally probe for specifics.
+- [x] Verify `TTFA` voice response speed stays just as fast as Phase 1 because the Silent Scorer runs asynchronously in the background (verified via `test_async_scorer_never_delays_voice_ttfa`).
+- [x] Receive a complete, grounded **Final Interview Scorecard** at the end of `Wrap-up`.

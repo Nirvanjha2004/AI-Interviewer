@@ -1,3 +1,9 @@
+import type {
+  FinalScorecard,
+  InterviewStageKey,
+  TurnEvaluation,
+} from "./interviewApi";
+
 export type ServerEvent =
   | { type: "session.ready"; session_id: string; sample_rate: number }
   | { type: "vad.status"; speaking: boolean }
@@ -19,6 +25,22 @@ export type ServerEvent =
       llm_ttft_ms: number;
       tts_ttfa_ms: number;
       ttfa_ms: number;
+    }
+  | {
+      type: "stage.changed";
+      stage: InterviewStageKey;
+      topic: string;
+      question_index: number;
+      total_questions: number;
+      reason: string;
+    }
+  | {
+      type: "scorer.turn_evaluated";
+      evaluation: TurnEvaluation;
+    }
+  | {
+      type: "interview.scorecard";
+      scorecard: FinalScorecard;
     };
 
 export class InterviewWSClient {
