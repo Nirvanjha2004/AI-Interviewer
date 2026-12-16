@@ -93,9 +93,9 @@ Here is a classic subtle bug in streaming apps that we will deliberately prevent
 
 ---
 
-## 5. How We Know Phase 3 Is Done (Checklist)
+## 5. How We Know Phase 3 Is Done (Checklist — Completed)
 
-- [ ] Run a live voice interview and inspect the **Telemetry & Cost panel** showing per-turn `TTFT`, token counts, provider used, and running dollar cost.
-- [ ] **Chaos Test (Live Failover):** Intentionally set an invalid/throttled Primary endpoint (or toggle a "Simulate Primary Outage" switch) mid-interview $\rightarrow$ verify the **Fallback Provider** answers seamlessly within ~1.3s without crashing the call.
-- [ ] Verify Barge-In mid-stream cleanly aborts the HTTP stream (stopping token billing early) without triggering false retries.
-- [ ] Automated test (`pytest backend/tests/test_gateway_failover.py`) verifies connection reuse, retry backoff, circuit-breaker cooldown, and accurate cost math.
+- [x] Run a live voice interview and inspect the **Telemetry & Cost panel** (`GatewayTelemetryBar`) showing per-turn `TTFT`, token counts, provider used, and running dollar cost.
+- [x] **Chaos Test (Live Failover):** Toggle **"Simulate Primary Outage"** (`POST /api/gateway/chaos`) mid-interview $\rightarrow$ verify the **Fallback Provider** answers seamlessly without dropping the call (`test_live_mid_interview_chaos_failover_and_telemetry_events`).
+- [x] Verify Barge-In mid-stream cleanly aborts the HTTP stream (stopping token billing early) without triggering false retries or tripping the circuit breaker.
+- [x] Automated tests (`test_gateway_components.py`, `test_gateway_failover.py`, `test_phase3_integration.py`) verify HTTP/2 connection reuse, retry backoff, circuit-breaker cooldown, mid-sentence recovery, and accurate SQLite cost math.

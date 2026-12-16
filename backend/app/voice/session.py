@@ -18,6 +18,7 @@ from app.voice.protocol import (
     STTPartialEvent,
     ScorerTurnEvaluatedEvent,
     StageChangedEvent,
+    TelemetryLLMCallEvent,
     VADStatusEvent,
 )
 from app.voice.stt_base import StreamingSTT
@@ -271,6 +272,16 @@ class VoiceSession:
                 question_asked=self._last_question_asked,
                 candidate_answer=user_text,
                 emit_scorecard_after=decision.should_emit_scorecard,
+            )
+
+        if hasattr(self.llm, "set_call_context"):
+            async def _emit_telemetry(record) -> None:
+                await self._emit(TelemetryLLMCallEvent(record=record.to_dict()).model_dump())
+
+            self.llm.set_call_context(
+                session_id=self.session_id,
+                turn_id=turn_id,
+                on_call_logged=_emit_telemetry,
             )
 
         self._active_response_task = asyncio.create_task(

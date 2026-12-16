@@ -13,12 +13,19 @@ class Settings(BaseSettings):
     tts_provider: str = "mock"
     llm_provider: str = "mock"
 
-    # Optional API credentials
+    # Optional API credentials (Primary LLM)
     deepgram_api_key: str = ""
     openai_api_key: str = ""
     llm_api_key: str = ""
     llm_base_url: str = "https://api.openai.com/v1"
     llm_model: str = "gpt-4o-mini"
+
+    # Phase 3 Fallback LLM & Cost Ledger
+    fallback_llm_provider: str = "mock"
+    fallback_llm_api_key: str = ""
+    fallback_llm_base_url: str = "https://api.groq.com/openai/v1"
+    fallback_llm_model: str = "llama-3.3-70b-versatile"
+    ledger_db_path: str = ":memory:"
 
     # Audio & VAD settings (16kHz mono 16-bit PCM in 20ms slices)
     sample_rate: int = 16000

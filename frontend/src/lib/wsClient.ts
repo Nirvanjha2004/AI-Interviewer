@@ -1,6 +1,7 @@
 import type {
   FinalScorecard,
   InterviewStageKey,
+  LLMCallTelemetry,
   TurnEvaluation,
 } from "./interviewApi";
 
@@ -41,6 +42,10 @@ export type ServerEvent =
   | {
       type: "interview.scorecard";
       scorecard: FinalScorecard;
+    }
+  | {
+      type: "telemetry.llm_call";
+      record: LLMCallTelemetry;
     };
 
 export class InterviewWSClient {

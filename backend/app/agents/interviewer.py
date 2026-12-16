@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from typing import AsyncIterator, Dict, List, Optional
+from typing import TYPE_CHECKING, AsyncIterator, Awaitable, Callable, Dict, List, Optional
 
 import httpx
 
@@ -11,12 +11,18 @@ from app.agents.schemas import InterviewPlan, InterviewStage
 from app.agents.state_machine import StageDecision
 from app.voice.llm_base import StreamingLLM
 
+if TYPE_CHECKING:
+    from app.gateway.cost_ledger import LLMCallRecord
+    from app.gateway.router import LLMGateway
+
+TelemetryHook = Callable[["LLMCallRecord"], Awaitable[None]]
+
 
 class InterviewerAgent(StreamingLLM):
     """Voice-first Live Interviewer Agent grounded in the candidate's Resume + JD.
 
-    Implements `StreamingLLM` so it plugs directly into Phase 1's `VoiceSession`!
-    Works both offline (smart grounded mock mode) and with any OpenAI-compatible LLM.
+    When `gateway` (Phase 3) is supplied, every turn flows through the central
+    LLMGateway for HTTP/2 pooling, retries, circuit-breaker failover & cost logging.
     """
 
     def __init__(
@@ -27,6 +33,7 @@ class InterviewerAgent(StreamingLLM):
         model: str = "gpt-4o-mini",
         use_live_llm: bool = False,
         token_delay_s: float = 0.012,
+        gateway: Optional[LLMGateway] = None,
     ) -> None:
         self.plan = plan
         self._api_key = api_key
@@ -34,10 +41,25 @@ class InterviewerAgent(StreamingLLM):
         self._model = model
         self._use_live_llm = bool(use_live_llm and api_key)
         self.token_delay_s = token_delay_s
+        self.gateway = gateway
+
         self._next_decision: Optional[StageDecision] = None
+        self._session_id: str = "default"
+        self._turn_id: int = 0
+        self._on_call_logged: Optional[TelemetryHook] = None
 
     def set_next_decision(self, decision: StageDecision) -> None:
         self._next_decision = decision
+
+    def set_call_context(
+        self,
+        session_id: str,
+        turn_id: int,
+        on_call_logged: Optional[TelemetryHook] = None,
+    ) -> None:
+        self._session_id = session_id
+        self._turn_id = turn_id
+        self._on_call_logged = on_call_logged
 
     def build_opening_greeting(self) -> str:
         name = self.plan.candidate_name or "there"
@@ -140,6 +162,28 @@ class InterviewerAgent(StreamingLLM):
             reason="default",
         )
 
+        # Phase 3 path: route through central LLMGateway (pooling, retries, fallback & cost log)
+        if self.gateway is not None:
+            system_prompt = self._build_system_prompt(decision)
+            # Attach grounded mock reply hint so MockLLMProvider speaks realistic interview turns too
+            grounded_reply = self._build_grounded_mock_reply(decision)
+            messages = [
+                {"role": "system", "content": system_prompt},
+                *history[-10:],
+                {"role": "system", "content": f"__MOCK_REPLY__:{grounded_reply}"},
+            ]
+            async for delta in self.gateway.stream_text(
+                messages=messages,
+                role="interviewer",
+                session_id=self._session_id,
+                turn_id=self._turn_id,
+                on_call_logged=self._on_call_logged,
+            ):
+                clean = delta.replace("*", "").replace("`", "")
+                if clean:
+                    yield clean
+            return
+
         if self._use_live_llm:
             system_prompt = self._build_system_prompt(decision)
             messages = [{"role": "system", "content": system_prompt}, *history[-10:]]
@@ -173,7 +217,7 @@ class InterviewerAgent(StreamingLLM):
                                 yield clean
             return
 
-        # Zero-key grounded mock streaming mode
+        # Zero-key grounded mock streaming mode (standalone unit tests without gateway)
         reply = self._build_grounded_mock_reply(decision)
         words = reply.split(" ")
         for idx, word in enumerate(words):

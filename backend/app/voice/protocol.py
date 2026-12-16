@@ -119,6 +119,13 @@ class InterviewScorecardEvent(BaseModel):
     scorecard: dict
 
 
+class TelemetryLLMCallEvent(BaseModel):
+    """Per-call LLM Gateway telemetry: provider, TTFT, tokens, retries, fallback & USD cost."""
+
+    type: Literal["telemetry.llm_call"] = "telemetry.llm_call"
+    record: dict
+
+
 ServerEvent = Union[
     SessionReadyEvent,
     VADStatusEvent,
@@ -131,4 +138,5 @@ ServerEvent = Union[
     StageChangedEvent,
     ScorerTurnEvaluatedEvent,
     InterviewScorecardEvent,
+    TelemetryLLMCallEvent,
 ]

@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
+import { GatewayTelemetryBar } from "./components/GatewayTelemetryBar";
 import { LiveScoreDrawer } from "./components/LiveScoreDrawer";
 import { SetupForm } from "./components/SetupForm";
 import { StageProgressBar } from "./components/StageProgressBar";
@@ -9,6 +10,7 @@ import {
   FinalScorecard,
   InterviewPlan,
   InterviewStageKey,
+  LLMCallTelemetry,
   TurnEvaluation,
 } from "./lib/interviewApi";
 import { InterviewWSClient, ServerEvent } from "./lib/wsClient";
@@ -62,6 +64,7 @@ export default function App() {
   });
   const [evaluations, setEvaluations] = useState<TurnEvaluation[]>([]);
   const [scorecard, setScorecard] = useState<FinalScorecard | null>(null);
+  const [llmCalls, setLlmCalls] = useState<LLMCallTelemetry[]>([]);
 
   const wsRef = useRef<InterviewWSClient | null>(null);
   const micRef = useRef<MicAudioCapture | null>(null);
@@ -150,6 +153,10 @@ export default function App() {
         setScorecard(ev.scorecard);
         break;
 
+      case "telemetry.llm_call":
+        setLlmCalls((prev) => [...prev, ev.record]);
+        break;
+
       default:
         break;
     }
@@ -160,6 +167,7 @@ export default function App() {
     setTurns([]);
     setEvaluations([]);
     setScorecard(null);
+    setLlmCalls([]);
     setBargeInCount(0);
     setMetrics(null);
 
@@ -216,10 +224,10 @@ export default function App() {
     <main className="studio-shell">
       <header className="studio-header">
         <div className="studio-title">
-          <h1>Voice Mock Interviewer — Phase 2</h1>
+          <h1>Voice Mock Interviewer — Phase 3</h1>
           <p>
-            Live Voice Loop · 4-Stage State Machine · Resume/JD Grounded
-            Interviewer & Async Silent Scorer
+            Live Voice Loop · Multi-Agent Brain · LLM Gateway (Pooling,
+            Fallback & Cost Ledger)
           </p>
         </div>
 
@@ -249,6 +257,8 @@ export default function App() {
         disabled={isConnected}
         onPlanReady={setPlan}
       />
+
+      <GatewayTelemetryBar apiBaseUrl={API_BASE_URL} calls={llmCalls} />
 
       {plan && (
         <StageProgressBar

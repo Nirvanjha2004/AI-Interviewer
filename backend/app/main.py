@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Dict, Optional
+from contextlib import asynccontextmanager
+from typing import Dict, List, Optional
 
 from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel
 
 from app.agents.interviewer import InterviewerAgent
 from app.agents.schemas import InterviewPlan
@@ -14,6 +16,12 @@ from app.agents.state_machine import InterviewStateMachine
 from app.config import Settings, settings
 from app.documents.briefing import build_interview_plan
 from app.documents.parser import extract_document_text, normalize_text
+from app.gateway.client_pool import HttpClientPool
+from app.gateway.cost_ledger import CostLedger
+from app.gateway.providers.base import LLMProvider
+from app.gateway.providers.mock_llm import MockLLMProvider
+from app.gateway.providers.openai_compat import OpenAICompatProvider
+from app.gateway.router import LLMGateway
 from app.voice.llm_base import MockStreamingLLM, OpenAICompatStreamingLLM, StreamingLLM
 from app.voice.protocol import SessionReadyEvent, parse_client_message
 from app.voice.session import VoiceSession
@@ -27,6 +35,18 @@ from app.voice.tts_base import (
 from app.voice.vad import VoiceActivityDetector
 
 logger = logging.getLogger(__name__)
+
+
+class ChaosConfigRequest(BaseModel):
+    primary_outage: bool
+
+
+def _extract_mock_reply(messages: List[Dict[str, str]]) -> str:
+    for msg in reversed(messages):
+        content = msg.get("content", "")
+        if content.startswith("__MOCK_REPLY__:"):
+            return content[len("__MOCK_REPLY__:") :].strip()
+    return "Good point. Can you walk me through the trade-offs you measured in production?"
 
 
 def build_stt(cfg: Settings) -> StreamingSTT:
@@ -54,8 +74,58 @@ def build_tts(cfg: Settings) -> StreamingTTS:
     return MockStreamingTTS(sample_rate=cfg.sample_rate, chunk_ms=cfg.chunk_ms)
 
 
+def build_gateway(cfg: Settings, pool: HttpClientPool, ledger: CostLedger) -> LLMGateway:
+    primary_key = cfg.llm_api_key or cfg.openai_api_key
+    if cfg.llm_provider == "openai_compat" and primary_key:
+        primary: LLMProvider = OpenAICompatProvider(
+            name="primary",
+            api_key=primary_key,
+            base_url=cfg.llm_base_url,
+            model=cfg.llm_model,
+            pool=pool,
+        )
+    else:
+        primary = MockLLMProvider(
+            name="primary",
+            model="mock-primary",
+            reply_builder=_extract_mock_reply,
+            token_delay_s=0.008,
+        )
+
+    if cfg.fallback_llm_provider == "openai_compat" and cfg.fallback_llm_api_key:
+        fallback: LLMProvider = OpenAICompatProvider(
+            name="fallback",
+            api_key=cfg.fallback_llm_api_key,
+            base_url=cfg.fallback_llm_base_url,
+            model=cfg.fallback_llm_model,
+            pool=pool,
+        )
+    else:
+        fallback = MockLLMProvider(
+            name="fallback",
+            model="mock-fallback",
+            reply_builder=_extract_mock_reply,
+            token_delay_s=0.008,
+        )
+
+    return LLMGateway(primary=primary, fallback=fallback, ledger=ledger)
+
+
 def create_app(cfg: Settings = settings) -> FastAPI:
-    application = FastAPI(title="Voice Mock Interviewer — Phase 2 Multi-Agent Brain")
+    pool = HttpClientPool()
+    ledger = CostLedger(db_path=cfg.ledger_db_path)
+    gateway = build_gateway(cfg, pool=pool, ledger=ledger)
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        yield
+        await pool.close()
+        ledger.close()
+
+    application = FastAPI(
+        title="Voice Mock Interviewer — Phase 3 LLM Plumbing Gateway",
+        lifespan=lifespan,
+    )
     application.add_middleware(
         CORSMiddleware,
         allow_origins=[cfg.frontend_origin, "http://127.0.0.1:3000"],
@@ -64,8 +134,8 @@ def create_app(cfg: Settings = settings) -> FastAPI:
         allow_headers=["*"],
     )
 
-    # In-memory store for pre-call Interview Prep Sheets (upgraded to SQLite in Phase 4)
     plan_store: Dict[str, InterviewPlan] = {}
+    chaos_state = {"primary_outage": False}
 
     @application.get("/health")
     async def health() -> dict:
@@ -75,9 +145,34 @@ def create_app(cfg: Settings = settings) -> FastAPI:
             "providers": {
                 "stt": cfg.stt_provider,
                 "llm": cfg.llm_provider,
+                "fallback_llm": cfg.fallback_llm_provider,
                 "tts": cfg.tts_provider,
             },
+            "gateway": gateway.health_snapshot(),
         }
+
+    @application.get("/api/gateway/telemetry")
+    async def gateway_telemetry(session_id: Optional[str] = Query(default=None)) -> dict:
+        return {
+            "summary": ledger.get_session_summary(session_id=session_id),
+            "recent_calls": ledger.get_recent_calls(session_id=session_id, limit=20),
+            "health": gateway.health_snapshot(),
+            "chaos": chaos_state,
+        }
+
+    @application.post("/api/gateway/chaos")
+    async def toggle_gateway_chaos(body: ChaosConfigRequest) -> dict:
+        """Toggle a simulated Primary LLM outage to live-test Fallback failover."""
+        chaos_state["primary_outage"] = body.primary_outage
+        if isinstance(gateway.primary, MockLLMProvider):
+            gateway.primary.set_outage(body.primary_outage, status_code=503)
+        elif body.primary_outage:
+            # For live cloud providers, trip circuit breaker open so traffic routes to Fallback
+            for _ in range(gateway.circuit_breaker.failure_threshold):
+                gateway.circuit_breaker.record_failure(gateway.primary.name)
+        else:
+            gateway.circuit_breaker.record_success(gateway.primary.name)
+        return {"primary_outage": chaos_state["primary_outage"], "health": gateway.health_snapshot()}
 
     @application.post("/api/sessions/prepare")
     async def prepare_interview(
@@ -136,14 +231,7 @@ def create_app(cfg: Settings = settings) -> FastAPI:
         if plan is not None:
             state_machine = InterviewStateMachine(plan=plan)
             scorer = ScorerAgent(plan=plan)
-            api_key = cfg.llm_api_key or cfg.openai_api_key
-            llm: StreamingLLM = InterviewerAgent(
-                plan=plan,
-                api_key=api_key,
-                base_url=cfg.llm_base_url,
-                model=cfg.llm_model,
-                use_live_llm=(cfg.llm_provider == "openai_compat" and bool(api_key)),
-            )
+            llm: StreamingLLM = InterviewerAgent(plan=plan, gateway=gateway)
         else:
             llm = build_llm(cfg)
 

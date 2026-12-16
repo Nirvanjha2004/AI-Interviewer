@@ -48,6 +48,70 @@ export interface FinalScorecard {
   turn_evaluations: TurnEvaluation[];
 }
 
+export interface LLMCallTelemetry {
+  session_id: string;
+  turn_id: number;
+  agent_role: string;
+  provider: string;
+  model: string;
+  ttft_ms: number;
+  total_ms: number;
+  tokens_in: number;
+  tokens_out: number;
+  retries: number;
+  fallback_used: boolean;
+  cancelled: boolean;
+  cost_usd: number;
+}
+
+export function formatUsdCost(usd: number): string {
+  return `$${Math.max(0, usd).toFixed(4)}`;
+}
+
+export function summarizeGatewayCalls(calls: LLMCallTelemetry[]): {
+  totalTokens: number;
+  totalCostUsd: number;
+  fallbackCount: number;
+  totalRetries: number;
+  lastProvider: string;
+} {
+  let totalTokens = 0;
+  let totalCostUsd = 0;
+  let fallbackCount = 0;
+  let totalRetries = 0;
+
+  for (const c of calls) {
+    totalTokens += c.tokens_in + c.tokens_out;
+    totalCostUsd += c.cost_usd;
+    if (c.fallback_used) fallbackCount += 1;
+    totalRetries += c.retries;
+  }
+
+  return {
+    totalTokens,
+    totalCostUsd,
+    fallbackCount,
+    totalRetries,
+    lastProvider: calls.length > 0 ? calls[calls.length - 1].provider : "primary",
+  };
+}
+
+export async function toggleGatewayChaos(
+  apiBaseUrl: string,
+  primaryOutage: boolean
+): Promise<boolean> {
+  const res = await fetch(`${apiBaseUrl}/api/gateway/chaos`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ primary_outage: primaryOutage }),
+  });
+  if (!res.ok) {
+    throw new Error("Failed to toggle chaos outage mode.");
+  }
+  const body = (await res.json()) as { primary_outage: boolean };
+  return body.primary_outage;
+}
+
 export const INTERVIEW_STAGES: { key: InterviewStageKey; label: string }[] = [
   { key: "intro", label: "1. Intro" },
   { key: "core_questions", label: "2. Core Questions" },
