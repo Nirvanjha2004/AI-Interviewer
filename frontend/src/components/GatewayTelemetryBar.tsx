@@ -31,7 +31,7 @@ export function GatewayTelemetryBar({
   };
 
   return (
-    <section className="gateway-bar" aria-label="LLM Gateway telemetry and chaos controls">
+    <section className="card gateway-bar" aria-label="LLM Gateway telemetry and chaos controls">
       <div className="gateway-stats">
         <span className={`badge ${summary.lastProvider === "fallback" ? "barge" : "live"}`}>
           Provider: {summary.lastProvider.toUpperCase()}
@@ -54,8 +54,8 @@ export function GatewayTelemetryBar({
         disabled={busy}
       >
         {outageOn
-          ? "Primary Outage ACTIVE (Click to Restore)"
-          : "Simulate Primary Outage (Chaos Test)"}
+          ? "Primary outage ON · click to restore"
+          : "Simulate primary outage"}
       </button>
     </section>
   );

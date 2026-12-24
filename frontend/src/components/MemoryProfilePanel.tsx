@@ -139,17 +139,16 @@ export function MemoryProfilePanel({
   };
 
   return (
-    <section className="memory-card" aria-label="Your coaching notebook">
+    <section className="card memory-card" aria-label="Your coaching notebook">
       <div className="scorer-header">
         <div>
-          <h3>My Weak Areas & Progress (Coaching Notebook)</h3>
+          <h3>Coaching notebook</h3>
           <p>
-            What the interviewer remembers about you across sessions. Edit or delete
-            anything you disagree with.
+            What the interviewer remembers across sessions. Edit or delete anything you disagree with.
           </p>
         </div>
-        <button type="button" className="btn-secondary" onClick={() => setOpen((v) => !v)}>
-          {open ? "Hide Notebook" : `Show Notebook (${active.length} active)`}
+        <button type="button" className="btn-ghost" onClick={() => setOpen((v) => !v)} aria-expanded={open}>
+          {open ? "Hide" : `Show (${active.length} active)`}
         </button>
       </div>
 

@@ -1,7 +1,9 @@
 import React, { useEffect, useRef, useState } from "react";
 import { GatewayTelemetryBar } from "./components/GatewayTelemetryBar";
-import { LiveScoreDrawer } from "./components/LiveScoreDrawer";
+import { CoachPanel, ReportCard } from "./components/LiveScoreDrawer";
 import { MemoryProfilePanel } from "./components/MemoryProfilePanel";
+import { CallbackMark } from "./components/CallbackMark";
+import { AiState, RoomStage } from "./components/RoomStage";
 import { SetupForm } from "./components/SetupForm";
 import { StageProgressBar } from "./components/StageProgressBar";
 import { MicAudioCapture } from "./lib/audioCapture";
@@ -42,6 +44,9 @@ export default function App() {
     "disconnected" | "connecting" | "connected" | "error"
   >("disconnected");
   const [muted, setMuted] = useState(false);
+  const [aiState, setAiState] = useState<AiState>("idle");
+  const [startedAt, setStartedAt] = useState<number | null>(null);
+  const speakingTimer = useRef<number | null>(null);
   const [vadSpeaking, setVadSpeaking] = useState(false);
   const [micLevel, setMicLevel] = useState(0);
   const [partialCaption, setPartialCaption] = useState("");
@@ -74,8 +79,16 @@ export default function App() {
   const micRef = useRef<MicAudioCapture | null>(null);
   const playerRef = useRef<StreamingAudioPlayer | null>(null);
 
+  // The orb shows what the AI is doing. Speaking falls back to idle shortly after the last audio/text.
+  const markSpeaking = () => {
+    setAiState("speaking");
+    if (speakingTimer.current) window.clearTimeout(speakingTimer.current);
+    speakingTimer.current = window.setTimeout(() => setAiState("idle"), 900);
+  };
+
   useEffect(() => {
     return () => {
+      if (speakingTimer.current) window.clearTimeout(speakingTimer.current);
       micRef.current?.stop();
       wsRef.current?.disconnect();
       playerRef.current?.dispose();
@@ -86,6 +99,7 @@ export default function App() {
     switch (ev.type) {
       case "vad.status":
         setVadSpeaking(ev.speaking);
+        if (ev.speaking) setAiState("listening");
         if (!ev.speaking) {
           setPartialCaption("");
         }
@@ -97,6 +111,7 @@ export default function App() {
 
       case "stt.final":
         setPartialCaption("");
+        setAiState("thinking");
         setTurns((prev) => [
           ...prev,
           { id: `u-${ev.turn_id}`, role: "user", turnId: ev.turn_id, text: ev.text },
@@ -104,6 +119,7 @@ export default function App() {
         break;
 
       case "ai.text_delta":
+        markSpeaking();
         setTurns((prev) => {
           const aiId = `a-${ev.turn_id}`;
           const existing = prev.find((t) => t.id === aiId);
@@ -120,6 +136,7 @@ export default function App() {
         break;
 
       case "audio.chunk":
+        markSpeaking();
         playerRef.current?.enqueueChunk(ev.turn_id, ev.pcm_b64, ev.sample_rate);
         break;
 
@@ -178,6 +195,8 @@ export default function App() {
     setLlmCalls([]);
     setBargeInCount(0);
     setMetrics(null);
+    setStartedAt(Date.now());
+    setAiState("idle");
 
     playerRef.current = new StreamingAudioPlayer();
     const wsUrl = buildInterviewWsUrl(WS_BASE_URL, plan ? plan.plan_id : null);
@@ -194,7 +213,7 @@ export default function App() {
       );
     } catch {
       setMicError(
-        "Microphone permission unavailable — you can still test the live Multi-Agent Voice Loop using the quick-test bar below."
+        "Microphone unavailable. Type your answers in the box below the call instead."
       );
     }
   };
@@ -210,6 +229,8 @@ export default function App() {
     setMicLevel(0);
     setPartialCaption("");
     setMuted(false);
+    setAiState("idle");
+    setStartedAt(null);
   };
 
   const toggleMute = () => {
@@ -228,169 +249,156 @@ export default function App() {
 
   const isConnected = connState === "connected";
 
-  return (
-    <main className="studio-shell">
-      <header className="studio-header">
-        <div className="studio-title">
-          <h1>Voice Mock Interviewer — Phase 4</h1>
-          <p>
-            Live Voice Loop · Multi-Agent Brain · LLM Gateway · Long-Term
-            Coaching Memory
-          </p>
-        </div>
+  const lastAi = [...turns].reverse().find((t) => t.role === "ai");
+  const scrollTo = (id: string) => document.getElementById(id)?.scrollIntoView({ behavior: "smooth" });
 
-        <div className="metrics-strip">
-          <span className={`badge ${isConnected ? "live" : ""}`}>
-            {connState.toUpperCase()}
-          </span>
-          <span className="badge fast">
-            TTFA:{" "}
-            {metrics
-              ? `${Math.round(metrics.ttfaMs)}ms (STT ${Math.round(
-                  metrics.sttMs
-                )} · LLM ${Math.round(metrics.llmMs)} · TTS ${Math.round(
-                  metrics.ttsMs
-                )})`
-              : "—"}
-          </span>
-          {bargeInCount > 0 && (
-            <span className="badge barge">Barge-Ins: {bargeInCount}</span>
-          )}
+  return (
+    <div className="site">
+      <nav className="nav" aria-label="Main">
+        <a className="logo" href="#top">
+          <CallbackMark size={34} />
+          Callback
+        </a>
+        <div className="nav-links">
+          <a href="#prepare">Prepare</a>
+          <a href="#perform">Practice</a>
+          <a href="#review">Review</a>
+          <a href="#notebook">Notebook</a>
         </div>
+        <div className="nav-right">
+          <span className={`conn ${isConnected ? "on" : ""}`} title="Connection">
+            <span className="dot" />
+            {isConnected ? "Live" : connState === "connecting" ? "Connecting" : "Offline"}
+          </span>
+          <span className="conn" title="Time to first audio">
+            TTFA {metrics ? `${Math.round(metrics.ttfaMs)}ms` : "—"}
+          </span>
+          {bargeInCount > 0 && <span className="conn warn">Interrupts {bargeInCount}</span>}
+          <button className="btn-ink sm" onClick={() => scrollTo(plan ? "perform" : "prepare")}>
+            {plan ? "Go to room" : "Start practice"}
+          </button>
+        </div>
+      </nav>
+
+      <header className="hero" id="top">
+        <p className="kicker">Voice mock interviews · resume-grounded · remembers your gaps</p>
+        <h1>
+          Rehearse now. <em>Get the callback.</em>
+        </h1>
+        <p className="lede">
+          An AI interviewer that reads your resume, asks the follow-up you were hoping to avoid,
+          grades you quietly in the background and remembers what to drill next time.
+        </p>
+        <div className="hero-cta">
+          <button className="btn-ink lg" onClick={() => scrollTo("prepare")}>
+            Start a mock interview
+          </button>
+          <button className="btn-line lg" onClick={() => scrollTo("perform")}>
+            See the room
+          </button>
+        </div>
+        <ul className="hero-meta">
+          <li>Voice, with barge-in</li>
+          <li>Live rubric scoring</li>
+          <li>Prompt-injection guard</li>
+          <li>Private coaching notebook</li>
+        </ul>
       </header>
 
-      <SetupForm
-        apiBaseUrl={API_BASE_URL}
-        plan={plan}
-        disabled={isConnected}
-        onPlanReady={setPlan}
-      />
+      <section className="section" id="prepare">
+        <p className="kicker left">01 · Prepare</p>
+        <h2 className="display">Start from your story.</h2>
+        <SetupForm
+          apiBaseUrl={API_BASE_URL}
+          plan={plan}
+          disabled={isConnected}
+          compact={isConnected}
+          onPlanReady={(p) => {
+            setPlan(p);
+            window.setTimeout(() => scrollTo("perform"), 250);
+          }}
+        />
+        {plan?.coaching_note && (
+          <p className="memory-note" role="note">
+            <strong>Welcome back.</strong> {plan.coaching_note}
+          </p>
+        )}
+      </section>
 
-      <GatewayTelemetryBar apiBaseUrl={API_BASE_URL} calls={llmCalls} />
-
-      {plan && (
-        <StageProgressBar
+      <section className="section" id="perform">
+        <p className="kicker left">02 · Perform</p>
+        <h2 className="display">A moment of pressure, on demand.</h2>
+        <RoomStage
+          connState={connState}
+          roleTitle={plan ? plan.role_title : null}
           stage={stageInfo.stage}
           topic={stageInfo.topic}
           questionIndex={stageInfo.questionIndex}
-          totalQuestions={
-            stageInfo.totalQuestions || plan.core_questions.length
-          }
+          totalQuestions={stageInfo.totalQuestions || plan?.core_questions.length || 0}
+          aiState={vadSpeaking ? "listening" : aiState}
+          micLevel={micLevel}
+          muted={muted}
+          aiCaption={lastAi?.text ?? ""}
+          turns={turns}
+          partialCaption={partialCaption}
+          startedAt={startedAt}
+          hasPlan={Boolean(plan)}
+          micError={micError}
+          devText={devText}
+          onDevText={setDevText}
+          onSend={sendQuickText}
+          onStart={startCall}
+          onEnd={endCall}
+          onToggleMute={toggleMute}
         />
-      )}
+      </section>
 
-      <section className="control-card">
-        <div className="mic-status">
-          <div className={`vad-orb ${vadSpeaking ? "speaking" : ""}`}>
-            {vadSpeaking ? "LIVE" : "IDLE"}
-          </div>
-          <div>
-            <strong>
-              {vadSpeaking
-                ? "Server VAD hears your voice"
-                : isConnected
-                ? "Listening for speech..."
-                : plan
-                ? `Prep Sheet ready for ${plan.role_title}`
-                : "Generate a Prep Sheet above (or start a freeform voice test)"}
-            </strong>
-            <div className="meter-track" aria-label="Microphone volume meter">
-              <div
-                className="meter-fill"
-                style={{ width: `${Math.round(micLevel * 100)}%` }}
+      <section className="section band" id="review">
+        <div className="band-inner">
+          <p className="kicker left">03 · Review</p>
+          <h2 className="display">Know exactly what to fix.</h2>
+          <div className="review-grid">
+            <div className="review-main">
+              {scorecard ? (
+                <ReportCard scorecard={scorecard} />
+              ) : (
+                <section className="card report placeholder">
+                  <p className="kicker left">Your debrief</p>
+                  <p className="placeholder-text">
+                    Finish an interview and your score, verdict and the three things to work on next
+                    land here.
+                  </p>
+                </section>
+              )}
+              <CoachPanel evaluations={evaluations} />
+            </div>
+            <div className="review-side">
+              <StageProgressBar
+                stage={stageInfo.stage}
+                topic={stageInfo.topic}
+                questionIndex={stageInfo.questionIndex}
+                totalQuestions={stageInfo.totalQuestions || plan?.core_questions.length || 0}
               />
+              <div id="notebook">
+                <MemoryProfilePanel
+                  apiBaseUrl={API_BASE_URL}
+                  userId={DEFAULT_USER_ID}
+                  refreshKey={memoryRefreshKey}
+                />
+              </div>
+              <GatewayTelemetryBar apiBaseUrl={API_BASE_URL} calls={llmCalls} />
             </div>
           </div>
         </div>
-
-        <div className="btn-group">
-          {!isConnected ? (
-            <button
-              className="btn-primary"
-              onClick={startCall}
-              disabled={connState === "connecting"}
-            >
-              {connState === "connecting"
-                ? "Connecting..."
-                : plan
-                ? "Start Grounded Interview"
-                : "Start Freeform Call"}
-            </button>
-          ) : (
-            <>
-              <button className="btn-secondary" onClick={toggleMute}>
-                {muted ? "Unmute Mic" : "Mute Mic"}
-              </button>
-              <button className="btn-danger" onClick={endCall}>
-                End Call
-              </button>
-            </>
-          )}
-        </div>
       </section>
 
-      {micError && (
-        <p style={{ color: "#b45309", fontSize: "0.88rem" }}>{micError}</p>
-      )}
-
-      <section className="transcript-card" aria-label="Live conversation transcript">
-        {turns.length === 0 && !partialCaption && (
-          <p style={{ color: "#64748b", fontSize: "0.92rem" }}>
-            Load a sample Resume & JD (or upload your own), click{" "}
-            <strong>Generate Interview Prep Sheet</strong>, then start the call
-            to experience the 4-stage mock interview with background scoring.
-          </p>
-        )}
-
-        {turns.map((turn) => (
-          <div key={turn.id} className={`turn-bubble ${turn.role}`}>
-            <div className="turn-meta">
-              {turn.role === "user" ? "You" : "AI Interviewer"} · Turn #{turn.turnId}
-            </div>
-            <div>{turn.text}</div>
-          </div>
-        ))}
-
-        {partialCaption && (
-          <div className="turn-bubble partial">
-            <div className="turn-meta">Live Captions (Speaking...)</div>
-            <div>{partialCaption}</div>
-          </div>
-        )}
-      </section>
-
-      <form className="dev-input-row" onSubmit={sendQuickText}>
-        <input
-          type="text"
-          placeholder="Optional quick-test: type an answer while connected (try a vague 5-word answer to trigger Follow-Up!)..."
-          value={devText}
-          onChange={(e) => setDevText(e.target.value)}
-          disabled={!isConnected}
-        />
-        <button
-          type="submit"
-          className="btn-secondary"
-          disabled={!isConnected || !devText.trim()}
-        >
-          Send Turn
-        </button>
-      </form>
-
-      {plan?.coaching_note && (
-        <p className="memory-note" role="note">
-          Returning-candidate coaching note: {plan.coaching_note}
-        </p>
-      )}
-
-      {(plan || evaluations.length > 0 || scorecard) && (
-        <LiveScoreDrawer evaluations={evaluations} scorecard={scorecard} />
-      )}
-
-      <MemoryProfilePanel
-        apiBaseUrl={API_BASE_URL}
-        userId={DEFAULT_USER_ID}
-        refreshKey={memoryRefreshKey}
-      />
-    </main>
+      <footer className="footer">
+        <span className="logo">
+          <CallbackMark size={24} />
+          Callback
+        </span>
+        <span>Practice locally. Your notebook stays yours.</span>
+      </footer>
+    </div>
   );
 }

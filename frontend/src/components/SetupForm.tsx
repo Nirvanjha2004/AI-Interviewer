@@ -17,6 +17,8 @@ interface SetupFormProps {
   apiBaseUrl: string;
   plan: InterviewPlan | null;
   disabled: boolean;
+  /** Collapse to a one-line summary while the call is running. */
+  compact?: boolean;
   onPlanReady: (plan: InterviewPlan) => void;
 }
 
@@ -24,6 +26,7 @@ export function SetupForm({
   apiBaseUrl,
   plan,
   disabled,
+  compact = false,
   onPlanReady,
 }: SetupFormProps) {
   const [resumeText, setResumeText] = useState("");
@@ -58,14 +61,31 @@ export function SetupForm({
     }
   };
 
+  if (compact && plan) {
+    return (
+      <section className="card setup-card" aria-label="Interview grounding">
+        <div className="grounded-summary">
+          <span className="eyebrow">Grounded in</span>
+          <strong>{plan.candidate_name}</strong>
+          <span>· {plan.role_title}</span>
+          {plan.jd_skills.slice(0, 5).map((skill) => (
+            <span key={skill} className="chip">{skill}</span>
+          ))}
+        </div>
+      </section>
+    );
+  }
+
   return (
-    <section className="setup-card">
-      <div className="setup-header">
+    <section className="card setup-card">
+      <div className="card-head">
         <div>
-          <h2>Interview Grounding (Resume + Job Description)</h2>
+          <h2>
+            Step 1 · <em>Ground</em> the interview
+          </h2>
           <p>
-            Upload a PDF/TXT resume or paste text so the Interviewer & Silent
-            Scorer tailor questions to your background.
+            Add your resume and the job description so every question is about
+            your background and this role.
           </p>
         </div>
         <button
@@ -74,13 +94,13 @@ export function SetupForm({
           onClick={loadSample}
           disabled={disabled || loading}
         >
-          Load Sample Resume & JD
+          Try a sample
         </button>
       </div>
 
       <form className="setup-grid" onSubmit={handleSubmit}>
         <div className="field-group">
-          <label htmlFor="resume-file">Resume (PDF/TXT file or paste below)</label>
+          <label htmlFor="resume-file">Resume (PDF or TXT, or paste below)</label>
           <input
             id="resume-file"
             type="file"
@@ -90,7 +110,7 @@ export function SetupForm({
           />
           <textarea
             rows={4}
-            placeholder="Or paste your resume text here..."
+            placeholder="Or paste your resume text here…"
             value={resumeText}
             onChange={(e) => setResumeText(e.target.value)}
             disabled={disabled || loading || Boolean(resumeFile)}
@@ -98,11 +118,11 @@ export function SetupForm({
         </div>
 
         <div className="field-group">
-          <label htmlFor="jd-text">Target Job Description</label>
+          <label htmlFor="jd-text">Job description</label>
           <textarea
             id="jd-text"
             rows={6}
-            placeholder="Paste the Job Description here..."
+            placeholder="Paste the job description here…"
             value={jdText}
             onChange={(e) => setJdText(e.target.value)}
             disabled={disabled || loading}
@@ -120,7 +140,7 @@ export function SetupForm({
               (!resumeFile && !resumeText.trim())
             }
           >
-            {loading ? "Generating Prep Sheet..." : "Generate Interview Prep Sheet"}
+            {loading ? "Preparing…" : plan ? "Regenerate prep sheet" : "Generate prep sheet"}
           </button>
           {error && <span className="error-text">{error}</span>}
         </div>
@@ -129,7 +149,7 @@ export function SetupForm({
       {plan && (
         <div className="prep-preview">
           <div className="prep-meta">
-            <strong>Prep Sheet Ready:</strong> {plan.candidate_name} ·{" "}
+            <strong>Prep sheet ready:</strong> {plan.candidate_name} ·{" "}
             {plan.role_title}
           </div>
           <div className="skill-chips">

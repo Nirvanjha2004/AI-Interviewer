@@ -20,14 +20,14 @@ export function StageProgressBar({
   const activeIdx = stageIndexOf(stage);
 
   return (
-    <section className="stage-bar" aria-label="Interview stage progress">
+    <section className="card stage-bar" aria-label="Interview stage progress">
       <div className="stage-steps">
         {INTERVIEW_STAGES.map((item, idx) => {
           const stateClass =
             idx === activeIdx ? "active" : idx < activeIdx ? "done" : "";
           return (
             <span key={item.key} className={`stage-pill ${stateClass}`}>
-              {item.label}
+              {item.label.replace(/^\d+\.\s*/, "")}
             </span>
           );
         })}
