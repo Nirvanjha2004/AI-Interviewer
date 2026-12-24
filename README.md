@@ -26,7 +26,9 @@ uv run uvicorn app.main:app --reload --port 8000
 ```
 Copy `backend/.env.example` to `backend/.env` to switch from `mock` providers to Deepgram / OpenAI-compatible LLMs.
 
-Data is stored in SQLite files under `backend/data/` (`cost_ledger.db`, `memory.db`), so the coaching notebook survives restarts. Set `LEDGER_DB_PATH` / `MEMORY_DB_PATH` to `:memory:` for a throwaway session.
+Data is stored in SQLite files under `backend/data/` (`cost_ledger.db`, `memory.db`, `auth.db`), so accounts and the coaching notebook survive restarts. Set `LEDGER_DB_PATH` / `MEMORY_DB_PATH` / `AUTH_DB_PATH` to `:memory:` for a throwaway session.
+
+**Accounts.** Anyone can practise as a guest. Logging in (email + password) turns on the coaching notebook: the server works out who you are from the login token, never from a `user_id` the browser sends. Passwords are hashed with scrypt; only a SHA-256 hash of each login token is stored. In the notebook you can export everything as JSON or delete everything, including the audit trail.
 
 ### 2. Frontend (React + Vite)
 ```powershell

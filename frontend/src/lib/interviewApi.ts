@@ -1,3 +1,5 @@
+import { authHeaders } from "./auth";
+
 export type InterviewStageKey =
   | "intro"
   | "core_questions"
@@ -101,8 +103,6 @@ export interface MemoryNotebook {
   audit: MemoryAuditEntry[];
 }
 
-export const DEFAULT_USER_ID = "local";
-
 export function groupMemories(memories: MemoryItem[]): {
   active: MemoryItem[];
   mastered: MemoryItem[];
@@ -117,13 +117,8 @@ export function formatMemoryScore(score: number | null | undefined): string {
   return score === null || score === undefined ? "n/a" : `${score}/5`;
 }
 
-export async function fetchMemoryNotebook(
-  apiBaseUrl: string,
-  userId: string = DEFAULT_USER_ID
-): Promise<MemoryNotebook> {
-  const res = await fetch(
-    `${apiBaseUrl}/api/memory?user_id=${encodeURIComponent(userId)}`
-  );
+export async function fetchMemoryNotebook(apiBaseUrl: string, token: string): Promise<MemoryNotebook> {
+  const res = await fetch(`${apiBaseUrl}/api/memory`, { headers: authHeaders(token) });
   if (!res.ok) throw new Error("Could not load your coaching notebook.");
   return (await res.json()) as MemoryNotebook;
 }
@@ -132,29 +127,38 @@ export async function editMemory(
   apiBaseUrl: string,
   memoryId: string,
   changes: { topic?: string; summary?: string },
-  userId: string = DEFAULT_USER_ID
+  token: string
 ): Promise<void> {
-  const res = await fetch(
-    `${apiBaseUrl}/api/memory/${encodeURIComponent(memoryId)}?user_id=${encodeURIComponent(userId)}`,
-    {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(changes),
-    }
-  );
+  const res = await fetch(`${apiBaseUrl}/api/memory/${encodeURIComponent(memoryId)}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json", ...authHeaders(token) },
+    body: JSON.stringify(changes),
+  });
   if (!res.ok) throw new Error("Could not edit that note.");
 }
 
-export async function deleteMemory(
-  apiBaseUrl: string,
-  memoryId: string,
-  userId: string = DEFAULT_USER_ID
-): Promise<void> {
-  const res = await fetch(
-    `${apiBaseUrl}/api/memory/${encodeURIComponent(memoryId)}?user_id=${encodeURIComponent(userId)}`,
-    { method: "DELETE" }
-  );
+export async function deleteMemory(apiBaseUrl: string, memoryId: string, token: string): Promise<void> {
+  const res = await fetch(`${apiBaseUrl}/api/memory/${encodeURIComponent(memoryId)}`, {
+    method: "DELETE",
+    headers: authHeaders(token),
+  });
   if (!res.ok) throw new Error("Could not delete that note.");
+}
+
+export async function exportMemoryNotebook(
+  apiBaseUrl: string,
+  token: string
+): Promise<MemoryNotebook & { user: unknown }> {
+  const res = await fetch(`${apiBaseUrl}/api/memory/export`, { headers: authHeaders(token) });
+  if (!res.ok) throw new Error("Could not export your notebook.");
+  return (await res.json()) as MemoryNotebook & { user: unknown };
+}
+
+/** Privacy: deletes every note and the audit trail. Returns how many notes were removed. */
+export async function deleteAllMemory(apiBaseUrl: string, token: string): Promise<number> {
+  const res = await fetch(`${apiBaseUrl}/api/memory`, { method: "DELETE", headers: authHeaders(token) });
+  if (!res.ok) throw new Error("Could not delete your notebook.");
+  return ((await res.json()) as { deleted: number }).deleted;
 }
 
 export function formatUsdCost(usd: number): string {
@@ -231,10 +235,10 @@ export async function prepareInterviewPlan(params: {
   jdText: string;
   resumeText?: string;
   resumeFile?: File | null;
-  userId?: string;
+  /** Logged-in users get a personalised plan; guests get a plain one. */
+  token?: string | null;
 }): Promise<InterviewPlan> {
   const form = new FormData();
-  form.append("user_id", params.userId ?? DEFAULT_USER_ID);
   form.append("jd_text", params.jdText);
   if (params.resumeFile) {
     form.append("resume_file", params.resumeFile);
@@ -245,6 +249,7 @@ export async function prepareInterviewPlan(params: {
   const res = await fetch(`${params.apiBaseUrl}/api/sessions/prepare`, {
     method: "POST",
     body: form,
+    headers: authHeaders(params.token),
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: "Failed to prepare interview." }));

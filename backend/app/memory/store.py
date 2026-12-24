@@ -166,6 +166,14 @@ class MemoryStore:
             self._conn.commit()
             return cur.rowcount > 0
 
+    def delete_all_for_user(self, user_id: str) -> int:
+        """Privacy: remove every memory and every audit row (including deleted topics) for a user."""
+        with self._lock:
+            cur = self._conn.execute("DELETE FROM memories WHERE user_id=?", (user_id,))
+            self._conn.execute("DELETE FROM memory_audit_log WHERE user_id=?", (user_id,))
+            self._conn.commit()
+            return cur.rowcount
+
     # ── Reads ───────────────────────────────────────────────────────────────
 
     def get(self, memory_id: str) -> Optional[MemoryItem]:

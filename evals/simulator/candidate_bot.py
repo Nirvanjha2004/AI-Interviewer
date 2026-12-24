@@ -114,9 +114,23 @@ class CandidateBot:
 
     async def _run(self) -> None:
         p = self.persona
+        # Each persona is its own account, so its coaching notebook stays separate.
+        signup = await self.client.post(
+            f"{self.http_base}/api/auth/signup",
+            json={"email": f"eval-{p.id}@callback.test", "password": "eval-persona-pass"},
+        )
+        if signup.status_code == 409:  # account exists from an earlier run on the same server
+            signup = await self.client.post(
+                f"{self.http_base}/api/auth/login",
+                json={"email": f"eval-{p.id}@callback.test", "password": "eval-persona-pass"},
+            )
+        signup.raise_for_status()
+        auth = {"Authorization": f"Bearer {signup.json()['token']}"}
+
         prep = await self.client.post(
             f"{self.http_base}/api/sessions/prepare",
-            data={"jd_text": p.jd_text, "resume_text": p.resume_text, "user_id": f"eval-{p.id}"},
+            data={"jd_text": p.jd_text, "resume_text": p.resume_text},
+            headers=auth,
         )
         prep.raise_for_status()
         plan_id = prep.json()["plan_id"]

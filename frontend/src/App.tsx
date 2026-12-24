@@ -3,6 +3,8 @@ import { GatewayTelemetryBar } from "./components/GatewayTelemetryBar";
 import { CoachPanel, ReportCard } from "./components/LiveScoreDrawer";
 import { MemoryProfilePanel } from "./components/MemoryProfilePanel";
 import { CallbackMark } from "./components/CallbackMark";
+import { AuthDialog } from "./components/AuthDialog";
+import { AuthUser, fetchMe, logout, tokenStore } from "./lib/auth";
 import { AiState, RoomStage } from "./components/RoomStage";
 import { SetupForm } from "./components/SetupForm";
 import { StageProgressBar } from "./components/StageProgressBar";
@@ -10,7 +12,6 @@ import { MicAudioCapture } from "./lib/audioCapture";
 import { StreamingAudioPlayer } from "./lib/audioPlayer";
 import {
   buildInterviewWsUrl,
-  DEFAULT_USER_ID,
   FinalScorecard,
   InterviewPlan,
   InterviewStageKey,
@@ -40,6 +41,32 @@ const WS_BASE_URL =
   import.meta.env.VITE_WS_URL ?? "ws://localhost:8000/ws/interview";
 
 export default function App() {
+  const [token, setToken] = useState<string | null>(() => tokenStore.get());
+  const [user, setUser] = useState<AuthUser | null>(null);
+  const [authOpen, setAuthOpen] = useState<null | "login" | "signup">(null);
+
+  useEffect(() => {
+    let alive = true;
+    void fetchMe(API_BASE_URL, token).then((me) => {
+      if (!alive) return;
+      setUser(me);
+      if (token && !me) {
+        tokenStore.clear(); // expired or revoked
+        setToken(null);
+      }
+    });
+    return () => {
+      alive = false;
+    };
+  }, [token]);
+
+  const signOut = async () => {
+    if (token) await logout(API_BASE_URL, token).catch(() => undefined);
+    tokenStore.clear();
+    setToken(null);
+    setUser(null);
+  };
+
   const [connState, setConnState] = useState<
     "disconnected" | "connecting" | "connected" | "error"
   >("disconnected");
@@ -274,6 +301,18 @@ export default function App() {
             TTFA {metrics ? `${Math.round(metrics.ttfaMs)}ms` : "—"}
           </span>
           {bargeInCount > 0 && <span className="conn warn">Interrupts {bargeInCount}</span>}
+          {user ? (
+            <span className="user-chip" title={user.email}>
+              {user.email.split("@")[0]}
+              <button type="button" className="link-btn" onClick={() => void signOut()}>
+                Log out
+              </button>
+            </span>
+          ) : (
+            <button type="button" className="btn-line sm" onClick={() => setAuthOpen("login")}>
+              Log in
+            </button>
+          )}
           <button className="btn-ink sm" onClick={() => scrollTo(plan ? "perform" : "prepare")}>
             {plan ? "Go to room" : "Start practice"}
           </button>
@@ -310,6 +349,7 @@ export default function App() {
         <h2 className="display">Start from your story.</h2>
         <SetupForm
           apiBaseUrl={API_BASE_URL}
+          token={token}
           plan={plan}
           disabled={isConnected}
           compact={isConnected}
@@ -382,7 +422,8 @@ export default function App() {
               <div id="notebook">
                 <MemoryProfilePanel
                   apiBaseUrl={API_BASE_URL}
-                  userId={DEFAULT_USER_ID}
+                  token={user ? token : null}
+                  onLoginClick={() => setAuthOpen("signup")}
                   refreshKey={memoryRefreshKey}
                 />
               </div>
@@ -391,6 +432,20 @@ export default function App() {
           </div>
         </div>
       </section>
+
+      {authOpen && (
+        <AuthDialog
+          apiBaseUrl={API_BASE_URL}
+          initialMode={authOpen}
+          onClose={() => setAuthOpen(null)}
+          onAuthed={(session) => {
+            tokenStore.set(session.token);
+            setToken(session.token);
+            setUser(session.user);
+            setAuthOpen(null);
+          }}
+        />
+      )}
 
       <footer className="footer">
         <span className="logo">

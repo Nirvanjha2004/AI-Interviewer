@@ -36,7 +36,8 @@ class InterviewPlan(BaseModel):
     resume_excerpt: str = ""
     jd_excerpt: str = ""
     # Phase 4: who is practising, and the returning-candidate briefing built from their memories.
-    user_id: str = "local"
+    # Owner of the plan; "" means a guest (no coaching notebook is read or written).
+    user_id: str = ""
     coaching_note: str = ""
 
 

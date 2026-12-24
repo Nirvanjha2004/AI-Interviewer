@@ -24,6 +24,8 @@ class MemoryService:
         scorecard: FinalScorecard,
         user_turns: Sequence[str] = (),
     ) -> SessionMemoryResult:
+        if not user_id:
+            return SessionMemoryResult(session_id=session_id, audit=[])
         observations = extract_observations(scorecard.turn_evaluations, user_turns)
         audit: List[MemoryAuditEntry] = await self.reconciler.reconcile(
             user_id, session_id, observations
@@ -32,6 +34,8 @@ class MemoryService:
 
     def personalize_plan(self, plan: InterviewPlan) -> InterviewPlan:
         """Attach the returning-candidate coaching note and surface weak-topic questions first."""
+        if not plan.user_id:
+            return plan
         note, used = build_coaching_note(
             self.store, plan.user_id, jd_text=plan.jd_excerpt, jd_skills=plan.jd_skills
         )

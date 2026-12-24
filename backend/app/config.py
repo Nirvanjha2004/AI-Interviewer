@@ -33,6 +33,10 @@ class Settings(BaseSettings):
     memory_db_path: str = "data/memory.db"
     memory_use_llm_judge: bool = False
 
+    # Accounts (users + login sessions)
+    auth_db_path: str = "data/auth.db"
+    auth_session_ttl_days: float = 30
+
     # Audio & VAD settings (16kHz mono 16-bit PCM in 20ms slices)
     sample_rate: int = 16000
     # Mock TTS "speaks" in real time by default; the eval harness speeds it up for fast CI runs

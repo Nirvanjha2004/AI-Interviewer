@@ -445,3 +445,26 @@ button:disabled { opacity: .45; cursor: not-allowed; }
 @keyframes cb-wave-idle { 0%,62%,92%,100% { opacity: 0 } 70%,84% { opacity: 1 } }
 @keyframes cb-wiggle { 0%,100% { transform: rotate(0) } 25% { transform: rotate(-10deg) } 75% { transform: rotate(10deg) } }
 @media (prefers-reduced-motion: reduce) { .cb-mark * { animation: none !important; } }
+
+/* ── Accounts ─────────────────────────────────────────────── */
+.btn-line.sm { padding: 8px 14px; font-size: .86rem; border-radius: 10px; }
+.btn-ghost.danger { color: var(--bad); }
+.btn-ghost.danger:hover { background: #f8e8e4; color: var(--bad); }
+.link-btn { background: none; border: 0; padding: 0; color: var(--bronze); font-weight: 600; font: inherit; cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
+.user-chip { display: inline-flex; align-items: center; gap: 10px; font-size: .86rem; font-weight: 600; color: var(--ink-2); padding: 6px 12px; border: 1px solid var(--line-2); border-radius: 999px; background: var(--card); max-width: 220px; }
+.user-chip .link-btn { font-size: .8rem; font-weight: 500; color: var(--ink-3); }
+.modal-backdrop { position: fixed; inset: 0; z-index: 100; display: grid; place-items: center; padding: 20px; background: rgba(20, 18, 25, .45); backdrop-filter: blur(6px); animation: fade-in .18s ease; }
+.modal { position: relative; width: min(420px, 100%); background: var(--card); border: 1px solid var(--line); border-radius: 20px; padding: 30px 28px 24px; box-shadow: 0 30px 80px rgba(20, 18, 25, .25); }
+.modal h2 { font-family: "Instrument Serif", serif; font-weight: 400; font-size: 2rem; margin-top: 12px; }
+.modal-close { position: absolute; top: 12px; right: 14px; border: 0; background: none; font-size: 1.6rem; line-height: 1; color: var(--ink-3); cursor: pointer; }
+.auth-form { display: grid; gap: 14px; margin-top: 18px; }
+.auth-form label { display: grid; gap: 6px; font-size: .86rem; font-weight: 600; color: var(--ink-2); }
+.auth-form input { padding: 11px 13px; border: 1px solid var(--line-2); border-radius: 10px; font: inherit; background: #fff; }
+.auth-form input:focus { outline: 2px solid var(--gold-2); outline-offset: 1px; }
+.auth-form small { font-weight: 400; color: var(--ink-3); }
+.auth-form .btn-ink { margin-top: 4px; padding: 12px; }
+.auth-switch { margin-top: 16px; font-size: .86rem; color: var(--ink-3); text-align: center; }
+.notebook-login { margin-top: 14px; }
+.notebook-privacy { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line); }
+@keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
+@media (max-width: 640px) { .user-chip { max-width: 150px; } }

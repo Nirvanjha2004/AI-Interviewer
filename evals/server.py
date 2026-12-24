@@ -58,6 +58,7 @@ def ci_settings() -> Settings:
         fallback_llm_provider="mock",
         ledger_db_path=":memory:",
         memory_db_path=":memory:",
+        auth_db_path=":memory:",
         memory_use_llm_judge=False,
         mock_tts_chunk_delay_s=0.004,  # ~4x faster than real time so 33 interviews fit in CI
     )

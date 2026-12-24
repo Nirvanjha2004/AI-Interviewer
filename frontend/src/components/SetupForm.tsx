@@ -15,6 +15,8 @@ Requirements:
 
 interface SetupFormProps {
   apiBaseUrl: string;
+  /** Login token, so the plan is personalised from the coaching notebook. */
+  token?: string | null;
   plan: InterviewPlan | null;
   disabled: boolean;
   /** Collapse to a one-line summary while the call is running. */
@@ -24,6 +26,7 @@ interface SetupFormProps {
 
 export function SetupForm({
   apiBaseUrl,
+  token = null,
   plan,
   disabled,
   compact = false,
@@ -49,6 +52,7 @@ export function SetupForm({
     try {
       const prepared = await prepareInterviewPlan({
         apiBaseUrl,
+        token,
         jdText,
         resumeText,
         resumeFile,

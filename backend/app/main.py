@@ -5,11 +5,15 @@ import logging
 from contextlib import asynccontextmanager
 from typing import Dict, List, Optional
 
-from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile, WebSocket, WebSocketDisconnect
+import re
+
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, field_validator
 
 from app.agents.interviewer import InterviewerAgent
+from app.auth.store import AuthError, AuthStore, User
 from app.agents.schemas import InterviewPlan
 from app.agents.scorer import ScorerAgent
 from app.agents.state_machine import InterviewStateMachine
@@ -45,10 +49,34 @@ class ChaosConfigRequest(BaseModel):
     primary_outage: bool
 
 
+_WHITESPACE_RE = re.compile(r"\s+")
+_CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+
+
+def clean_user_text(value: Optional[str]) -> Optional[str]:
+    """Single line, no control characters. Edited topics end up in the interviewer prompt."""
+    if value is None:
+        return None
+    return _WHITESPACE_RE.sub(" ", _CONTROL_RE.sub("", value)).strip()
+
+
 class MemoryEditRequest(BaseModel):
-    topic: Optional[str] = None
-    summary: Optional[str] = None
-    latest_score: Optional[float] = None
+    topic: Optional[str] = Field(default=None, max_length=80)
+    summary: Optional[str] = Field(default=None, max_length=500)
+    latest_score: Optional[float] = Field(default=None, ge=0, le=5)
+
+    @field_validator("topic", "summary")
+    @classmethod
+    def _clean(cls, value: Optional[str]) -> Optional[str]:
+        cleaned = clean_user_text(value)
+        if cleaned == "":
+            raise ValueError("must not be empty")
+        return cleaned
+
+
+class Credentials(BaseModel):
+    email: str = Field(max_length=254)
+    password: str = Field(max_length=256)
 
 
 def _extract_mock_reply(messages: List[Dict[str, str]]) -> str:
@@ -130,6 +158,7 @@ def create_app(cfg: Settings = settings) -> FastAPI:
     ledger = CostLedger(db_path=cfg.ledger_db_path)
     gateway = build_gateway(cfg, pool=pool, ledger=ledger)
     memory_store = MemoryStore(db_path=cfg.memory_db_path)
+    auth_store = AuthStore(db_path=cfg.auth_db_path, session_ttl_s=cfg.auth_session_ttl_days * 86400)
     memory = MemoryService(
         memory_store,
         judge=LLMMemoryJudge(gateway) if cfg.memory_use_llm_judge else None,
@@ -141,6 +170,7 @@ def create_app(cfg: Settings = settings) -> FastAPI:
         await pool.close()
         ledger.close()
         memory_store.close()
+        auth_store.close()
 
     application = FastAPI(
         title="Voice Mock Interviewer — Phase 4 Long-Term Memory",
@@ -154,7 +184,52 @@ def create_app(cfg: Settings = settings) -> FastAPI:
         allow_headers=["*"],
     )
 
+    application.state.memory_store = memory_store
+    application.state.auth_store = auth_store
+
     plan_store: Dict[str, InterviewPlan] = {}
+
+    # ── Accounts ────────────────────────────────────────────────────────────
+
+    def _bearer(authorization: Optional[str]) -> str:
+        if authorization and authorization.lower().startswith("bearer "):
+            return authorization[7:].strip()
+        return ""
+
+    def optional_user(authorization: Optional[str] = Header(default=None)) -> Optional[User]:
+        return auth_store.user_for_token(_bearer(authorization))
+
+    def current_user(user: Optional[User] = Depends(optional_user)) -> User:
+        if user is None:
+            raise HTTPException(status_code=401, detail="Please log in.")
+        return user
+
+    def _session_response(user: User) -> dict:
+        return {"token": auth_store.create_session(user.id), "user": user.model_dump()}
+
+    @application.post("/api/auth/signup")
+    async def signup(body: Credentials) -> dict:
+        try:
+            user = auth_store.create_user(body.email, body.password)
+        except AuthError as exc:
+            raise HTTPException(status_code=409 if exc.code == "taken" else 400, detail=str(exc)) from exc
+        return _session_response(user)
+
+    @application.post("/api/auth/login")
+    async def login(body: Credentials) -> dict:
+        user = auth_store.authenticate(body.email, body.password)
+        if user is None:
+            raise HTTPException(status_code=401, detail="Wrong email or password.")
+        return _session_response(user)
+
+    @application.post("/api/auth/logout")
+    async def logout(authorization: Optional[str] = Header(default=None)) -> dict:
+        auth_store.revoke(_bearer(authorization))
+        return {"ok": True}
+
+    @application.get("/api/auth/me")
+    async def me(user: User = Depends(current_user)) -> dict:
+        return user.model_dump()
     chaos_state = {"primary_outage": False}
 
     @application.get("/health")
@@ -199,7 +274,7 @@ def create_app(cfg: Settings = settings) -> FastAPI:
         jd_text: str = Form(...),
         resume_text: Optional[str] = Form(default=None),
         resume_file: Optional[UploadFile] = File(default=None),
-        user_id: str = Form(default="local"),
+        user: Optional[User] = Depends(optional_user),
     ) -> dict:
         """Upload Resume (PDF/TXT) or paste Resume text + JD -> returns compact Interview Prep Sheet."""
         cleaned_jd = normalize_text(jd_text)
@@ -224,7 +299,8 @@ def create_app(cfg: Settings = settings) -> FastAPI:
             )
 
         plan = build_interview_plan(resume_text=cleaned_resume, jd_text=cleaned_jd)
-        plan = plan.model_copy(update={"user_id": user_id.strip() or "local"})
+        # The owner comes from the login session, never from the form. Guests get no notebook.
+        plan = plan.model_copy(update={"user_id": user.id if user else ""})
         # Phase 4: weave the returning candidate's weak areas into this plan
         plan = memory.personalize_plan(plan)
         plan_store[plan.plan_id] = plan
@@ -232,12 +308,27 @@ def create_app(cfg: Settings = settings) -> FastAPI:
 
     # ── Phase 4: Coaching Notebook (transparency & control) ─────────────────
 
-    @application.get("/api/memory")
-    async def list_memory(user_id: str = Query(default="local")) -> dict:
+    def _notebook(user_id: str) -> dict:
         return {
             "memories": [m.model_dump(mode="json") for m in memory_store.list_memories(user_id)],
             "audit": [a.model_dump(mode="json") for a in memory_store.get_audit_log(user_id)],
         }
+
+    @application.get("/api/memory")
+    async def list_memory(user: User = Depends(current_user)) -> dict:
+        return _notebook(user.id)
+
+    @application.get("/api/memory/export")
+    async def export_memory(user: User = Depends(current_user)) -> JSONResponse:
+        payload = {"user": user.model_dump(), **_notebook(user.id)}
+        return JSONResponse(
+            payload,
+            headers={"Content-Disposition": 'attachment; filename="callback-notebook.json"'},
+        )
+
+    @application.delete("/api/memory")
+    async def delete_all_memory(user: User = Depends(current_user)) -> dict:
+        return {"deleted": memory_store.delete_all_for_user(user.id)}
 
     def _owned_memory(memory_id: str, user_id: str):
         item = memory_store.get(memory_id)
@@ -247,8 +338,9 @@ def create_app(cfg: Settings = settings) -> FastAPI:
 
     @application.patch("/api/memory/{memory_id}")
     async def edit_memory(
-        memory_id: str, body: MemoryEditRequest, user_id: str = Query(default="local")
+        memory_id: str, body: MemoryEditRequest, user: User = Depends(current_user)
     ) -> dict:
+        user_id = user.id
         item = _owned_memory(memory_id, user_id)
         updated = memory_store.update(
             memory_id, topic=body.topic, summary=body.summary, latest_score=body.latest_score
@@ -264,7 +356,8 @@ def create_app(cfg: Settings = settings) -> FastAPI:
         return updated.model_dump(mode="json") if updated else {}
 
     @application.delete("/api/memory/{memory_id}")
-    async def delete_memory(memory_id: str, user_id: str = Query(default="local")) -> dict:
+    async def delete_memory(memory_id: str, user: User = Depends(current_user)) -> dict:
+        user_id = user.id
         item = _owned_memory(memory_id, user_id)
         memory_store.hard_delete(memory_id, user_id)
         memory_store.log_audit(
@@ -320,7 +413,7 @@ def create_app(cfg: Settings = settings) -> FastAPI:
             tts=build_tts(cfg),
             state_machine=state_machine,
             scorer=scorer,
-            on_wrap_up=ingest_memory if plan is not None else None,
+            on_wrap_up=ingest_memory if plan is not None and plan.user_id else None,
         )
 
         await emit(

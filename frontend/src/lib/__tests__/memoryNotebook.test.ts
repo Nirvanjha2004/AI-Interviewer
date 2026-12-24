@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  deleteAllMemory,
   deleteMemory,
+  exportMemoryNotebook,
   fetchMemoryNotebook,
   formatMemoryScore,
   groupMemories,
@@ -9,7 +11,7 @@ import {
 
 const item = (over: Partial<MemoryItem>): MemoryItem => ({
   id: "mem_1",
-  user_id: "local",
+  user_id: "usr_1",
   category: "weak_area",
   topic: "Rate Limiting",
   summary: "x",
@@ -38,22 +40,42 @@ describe("Phase 4 Coaching Notebook helpers", () => {
     expect(formatMemoryScore(null)).toBe("n/a");
   });
 
-  it("calls the owner-scoped memory endpoints", async () => {
+  it("calls the memory endpoints with the login token, never a user_id", async () => {
     const fetchMock = vi
       .spyOn(globalThis, "fetch")
       .mockResolvedValue(new Response(JSON.stringify({ memories: [], audit: [] }), { status: 200 }));
 
-    await fetchMemoryNotebook("http://api", "alex");
-    expect(fetchMock).toHaveBeenLastCalledWith("http://api/api/memory?user_id=alex");
+    await fetchMemoryNotebook("http://api", "tok");
+    expect(fetchMock).toHaveBeenLastCalledWith("http://api/api/memory", {
+      headers: { Authorization: "Bearer tok" },
+    });
 
-    await deleteMemory("http://api", "mem_1", "alex");
-    expect(fetchMock).toHaveBeenLastCalledWith("http://api/api/memory/mem_1?user_id=alex", {
+    await deleteMemory("http://api", "mem_1", "tok");
+    expect(fetchMock).toHaveBeenLastCalledWith("http://api/api/memory/mem_1", {
       method: "DELETE",
+      headers: { Authorization: "Bearer tok" },
+    });
+  });
+
+  it("exports and wipes the whole notebook", async () => {
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(new Response(JSON.stringify({ user: {}, memories: [], audit: [] }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ deleted: 3 }), { status: 200 }));
+
+    const exported = await exportMemoryNotebook("http://api", "tok");
+    expect(exported).toHaveProperty("memories");
+    expect(fetchMock.mock.calls[0][0]).toBe("http://api/api/memory/export");
+
+    expect(await deleteAllMemory("http://api", "tok")).toBe(3);
+    expect(fetchMock).toHaveBeenLastCalledWith("http://api/api/memory", {
+      method: "DELETE",
+      headers: { Authorization: "Bearer tok" },
     });
   });
 
   it("surfaces a failed delete", async () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("{}", { status: 404 }));
-    await expect(deleteMemory("http://api", "nope")).rejects.toThrow();
+    await expect(deleteMemory("http://api", "nope", "tok")).rejects.toThrow();
   });
 });

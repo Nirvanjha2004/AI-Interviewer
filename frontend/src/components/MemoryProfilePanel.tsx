@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
 import {
+  deleteAllMemory,
   deleteMemory,
   editMemory,
+  exportMemoryNotebook,
   fetchMemoryNotebook,
   formatMemoryScore,
   groupMemories,
@@ -12,7 +14,9 @@ import {
 
 interface MemoryProfilePanelProps {
   apiBaseUrl: string;
-  userId: string;
+  /** Login token; null means a guest, who has no notebook. */
+  token: string | null;
+  onLoginClick: () => void;
   /** Bump this (e.g. when a session finishes) to reload the notebook. */
   refreshKey: number;
 }
@@ -107,7 +111,8 @@ function AuditTrail({ entries }: { entries: MemoryAuditEntry[] }) {
 
 export function MemoryProfilePanel({
   apiBaseUrl,
-  userId,
+  token,
+  onLoginClick,
   refreshKey,
 }: MemoryProfilePanelProps) {
   const [open, setOpen] = useState(false);
@@ -115,13 +120,18 @@ export function MemoryProfilePanel({
   const [error, setError] = useState<string | null>(null);
 
   const reload = useCallback(async () => {
+    if (!token) {
+      setNotebook({ memories: [], audit: [] });
+      setError(null);
+      return;
+    }
     try {
-      setNotebook(await fetchMemoryNotebook(apiBaseUrl, userId));
+      setNotebook(await fetchMemoryNotebook(apiBaseUrl, token));
       setError(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not load notebook.");
     }
-  }, [apiBaseUrl, userId]);
+  }, [apiBaseUrl, token]);
 
   useEffect(() => {
     void reload();
@@ -137,6 +147,40 @@ export function MemoryProfilePanel({
       setError(err instanceof Error ? err.message : "Something went wrong.");
     }
   };
+
+  const downloadExport = () =>
+    run(async () => {
+      const data = await exportMemoryNotebook(apiBaseUrl, token as string);
+      const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }));
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "callback-notebook.json";
+      a.click();
+      URL.revokeObjectURL(url);
+    });
+
+  const wipe = () => {
+    if (!window.confirm("Delete every note and the whole history? This cannot be undone.")) return;
+    void run(async () => {
+      await deleteAllMemory(apiBaseUrl, token as string);
+    });
+  };
+
+  if (!token) {
+    return (
+      <section className="card memory-card" aria-label="Your coaching notebook">
+        <div className="scorer-header">
+          <div>
+            <h3>Coaching notebook</h3>
+            <p>Log in and Callback remembers your weak spots, so the next interview picks up where this one left off.</p>
+          </div>
+        </div>
+        <button type="button" className="btn-ink sm notebook-login" onClick={onLoginClick}>
+          Log in to keep a notebook
+        </button>
+      </section>
+    );
+  }
 
   return (
     <section className="card memory-card" aria-label="Your coaching notebook">
@@ -168,9 +212,9 @@ export function MemoryProfilePanel({
                   key={m.id}
                   item={m}
                   onEdit={(item, summary) =>
-                    run(() => editMemory(apiBaseUrl, item.id, { summary }, userId))
+                    run(() => editMemory(apiBaseUrl, item.id, { summary }, token as string))
                   }
-                  onDelete={(item) => run(() => deleteMemory(apiBaseUrl, item.id, userId))}
+                  onDelete={(item) => run(() => deleteMemory(apiBaseUrl, item.id, token as string))}
                 />
               ))}
             </ul>
@@ -184,9 +228,9 @@ export function MemoryProfilePanel({
                   key={m.id}
                   item={m}
                   onEdit={(item, summary) =>
-                    run(() => editMemory(apiBaseUrl, item.id, { summary }, userId))
+                    run(() => editMemory(apiBaseUrl, item.id, { summary }, token as string))
                   }
-                  onDelete={(item) => run(() => deleteMemory(apiBaseUrl, item.id, userId))}
+                  onDelete={(item) => run(() => deleteMemory(apiBaseUrl, item.id, token as string))}
                 />
               ))}
             </ul>
@@ -194,6 +238,15 @@ export function MemoryProfilePanel({
 
           <h4>Why it changed (audit trail)</h4>
           <AuditTrail entries={notebook.audit} />
+
+          <div className="notebook-privacy">
+            <button type="button" className="btn-secondary" onClick={downloadExport}>
+              Export my notebook
+            </button>
+            <button type="button" className="btn-ghost danger" onClick={wipe}>
+              Delete everything
+            </button>
+          </div>
         </div>
       )}
     </section>
