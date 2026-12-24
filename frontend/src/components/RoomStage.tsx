@@ -1,3 +1,4 @@
+import type { ConnState } from "../lib/wsClient";
 import { FormEvent, KeyboardEvent, PointerEvent, useEffect, useRef, useState } from "react";
 import { InterviewStageKey } from "../lib/interviewApi";
 import { CallbackMark } from "./CallbackMark";
@@ -11,7 +12,7 @@ export interface RoomTurn {
 }
 
 interface RoomStageProps {
-  connState: "disconnected" | "connecting" | "connected" | "error";
+  connState: ConnState;
   roleTitle: string | null;
   stage: InterviewStageKey;
   topic: string | null;

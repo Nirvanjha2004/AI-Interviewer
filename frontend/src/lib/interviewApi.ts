@@ -161,6 +161,44 @@ export async function deleteAllMemory(apiBaseUrl: string, token: string): Promis
   return ((await res.json()) as { deleted: number }).deleted;
 }
 
+// ── Batch 3: interview history ─────────────────────────────────────────
+
+export interface InterviewSummary {
+  session_id: string;
+  role_title: string;
+  overall_score: number;
+  recommendation: string;
+  turns_evaluated: number;
+  created_at: number;
+}
+
+export interface InterviewRecord extends InterviewSummary {
+  scorecard: FinalScorecard;
+  user_turns: string[];
+}
+
+export async function fetchInterviews(apiBaseUrl: string, token: string): Promise<InterviewSummary[]> {
+  const res = await fetch(`${apiBaseUrl}/api/interviews`, { headers: authHeaders(token) });
+  if (!res.ok) throw new Error("Could not load your interviews.");
+  return ((await res.json()) as { interviews: InterviewSummary[] }).interviews;
+}
+
+export async function fetchInterview(apiBaseUrl: string, sessionId: string, token: string): Promise<InterviewRecord> {
+  const res = await fetch(`${apiBaseUrl}/api/interviews/${encodeURIComponent(sessionId)}`, {
+    headers: authHeaders(token),
+  });
+  if (!res.ok) throw new Error("Could not open that interview.");
+  return (await res.json()) as InterviewRecord;
+}
+
+export async function deleteInterview(apiBaseUrl: string, sessionId: string, token: string): Promise<void> {
+  const res = await fetch(`${apiBaseUrl}/api/interviews/${encodeURIComponent(sessionId)}`, {
+    method: "DELETE",
+    headers: authHeaders(token),
+  });
+  if (!res.ok) throw new Error("Could not delete that interview.");
+}
+
 export function formatUsdCost(usd: number): string {
   return `$${Math.max(0, usd).toFixed(4)}`;
 }

@@ -53,15 +53,16 @@ export type ServerEvent =
       entries: MemoryAuditEntry[];
     };
 
+export type ConnState = "disconnected" | "connecting" | "connected" | "error" | "lost";
+
 export class InterviewWSClient {
   private ws: WebSocket | null = null;
 
   constructor(
     private readonly url: string,
     private readonly onEvent: (ev: ServerEvent) => void,
-    private readonly onStateChange: (
-      state: "disconnected" | "connecting" | "connected" | "error"
-    ) => void
+    /** "lost" means the socket closed without the user ending the call. */
+    private readonly onStateChange: (state: ConnState) => void
   ) {}
 
   connect(): void {
@@ -91,8 +92,9 @@ export class InterviewWSClient {
     };
 
     socket.onclose = () => {
+      if (this.ws !== socket) return; // closed on purpose via disconnect()
       this.ws = null;
-      this.onStateChange("disconnected");
+      this.onStateChange("lost");
     };
 
     this.ws = socket;

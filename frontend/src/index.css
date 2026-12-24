@@ -468,3 +468,17 @@ button:disabled { opacity: .45; cursor: not-allowed; }
 .notebook-privacy { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line); }
 @keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
 @media (max-width: 640px) { .user-chip { max-width: 150px; } }
+
+/* ── Error states & history ───────────────────────────────── */
+.status-banner { position: sticky; top: 84px; z-index: 40; margin: 10px auto 0; width: min(1100px, calc(100% - 32px)); display: flex; flex-wrap: wrap; align-items: center; gap: 14px; padding: 12px 16px; border-radius: 12px; background: #fbeee9; border: 1px solid #efc9bd; color: #7a2a1f; font-size: .9rem; font-weight: 500; box-shadow: var(--shadow-sm); }
+.status-banner .link-btn { color: #7a2a1f; }
+.history-card { margin-bottom: 16px; }
+.history-list { list-style: none; display: grid; gap: 8px; margin-top: 12px; }
+.history-list li { display: flex; align-items: center; gap: 8px; border: 1px solid var(--line); border-radius: 12px; padding: 4px 6px 4px 4px; background: #fff; }
+.history-list li.on { border-color: var(--gold-2); }
+.history-open { flex: 1; display: flex; align-items: center; gap: 12px; text-align: left; background: none; border: 0; padding: 8px; cursor: pointer; font: inherit; color: var(--ink); min-width: 0; }
+.history-open strong { font-family: "Instrument Serif", serif; font-size: 1.6rem; font-weight: 400; color: var(--bronze); min-width: 2.2ch; }
+.history-open span { display: grid; font-weight: 600; font-size: .9rem; min-width: 0; }
+.history-open small { font-weight: 400; color: var(--ink-3); font-size: .8rem; }
+.history-detail { margin-top: 14px; display: grid; gap: 8px; justify-items: start; }
+.history-detail .report { width: 100%; }

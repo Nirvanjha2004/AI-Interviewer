@@ -26,6 +26,7 @@ from app.gateway.providers.base import LLMProvider
 from app.gateway.providers.mock_llm import MockLLMProvider
 from app.gateway.providers.openai_compat import OpenAICompatProvider
 from app.gateway.router import LLMGateway
+from app.history.store import HistoryStore
 from app.memory.reconciler import LLMMemoryJudge
 from app.memory.schemas import MemoryAuditEntry, MemoryOp
 from app.memory.service import MemoryService
@@ -158,6 +159,7 @@ def create_app(cfg: Settings = settings) -> FastAPI:
     ledger = CostLedger(db_path=cfg.ledger_db_path)
     gateway = build_gateway(cfg, pool=pool, ledger=ledger)
     memory_store = MemoryStore(db_path=cfg.memory_db_path)
+    history_store = HistoryStore(db_path=cfg.history_db_path)
     auth_store = AuthStore(db_path=cfg.auth_db_path, session_ttl_s=cfg.auth_session_ttl_days * 86400)
     memory = MemoryService(
         memory_store,
@@ -171,6 +173,7 @@ def create_app(cfg: Settings = settings) -> FastAPI:
         ledger.close()
         memory_store.close()
         auth_store.close()
+        history_store.close()
 
     application = FastAPI(
         title="Voice Mock Interviewer — Phase 4 Long-Term Memory",
@@ -186,6 +189,7 @@ def create_app(cfg: Settings = settings) -> FastAPI:
 
     application.state.memory_store = memory_store
     application.state.auth_store = auth_store
+    application.state.history_store = history_store
 
     plan_store: Dict[str, InterviewPlan] = {}
 
@@ -320,7 +324,15 @@ def create_app(cfg: Settings = settings) -> FastAPI:
 
     @application.get("/api/memory/export")
     async def export_memory(user: User = Depends(current_user)) -> JSONResponse:
-        payload = {"user": user.model_dump(), **_notebook(user.id)}
+        payload = {
+            "user": user.model_dump(),
+            **_notebook(user.id),
+            "interviews": [
+                rec.model_dump(mode="json")
+                for s in history_store.list_for_user(user.id, limit=1000)
+                if (rec := history_store.get(user.id, s.session_id)) is not None
+            ],
+        }
         return JSONResponse(
             payload,
             headers={"Content-Disposition": 'attachment; filename="callback-notebook.json"'},
@@ -328,7 +340,27 @@ def create_app(cfg: Settings = settings) -> FastAPI:
 
     @application.delete("/api/memory")
     async def delete_all_memory(user: User = Depends(current_user)) -> dict:
+        history_store.delete_all_for_user(user.id)
         return {"deleted": memory_store.delete_all_for_user(user.id)}
+
+    # ── Batch 3: interview history ─────────────────────────────────────────
+
+    @application.get("/api/interviews")
+    async def list_interviews(user: User = Depends(current_user)) -> dict:
+        return {"interviews": [s.model_dump() for s in history_store.list_for_user(user.id)]}
+
+    @application.get("/api/interviews/{session_id}")
+    async def get_interview(session_id: str, user: User = Depends(current_user)) -> dict:
+        record = history_store.get(user.id, session_id)
+        if record is None:
+            raise HTTPException(status_code=404, detail="Interview not found.")
+        return record.model_dump(mode="json")
+
+    @application.delete("/api/interviews/{session_id}")
+    async def delete_interview(session_id: str, user: User = Depends(current_user)) -> dict:
+        if not history_store.delete(user.id, session_id):
+            raise HTTPException(status_code=404, detail="Interview not found.")
+        return {"deleted": session_id}
 
     def _owned_memory(memory_id: str, user_id: str):
         item = memory_store.get(memory_id)
@@ -400,6 +432,7 @@ def create_app(cfg: Settings = settings) -> FastAPI:
 
         async def ingest_memory(scorecard, user_turns) -> List[dict]:
             assert plan is not None
+            history_store.save(plan.user_id, session.session_id, scorecard, user_turns)
             result = await memory.ingest_session(
                 plan.user_id, session.session_id, scorecard, user_turns
             )

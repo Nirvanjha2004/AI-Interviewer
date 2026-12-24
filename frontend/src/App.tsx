@@ -18,7 +18,9 @@ import {
   LLMCallTelemetry,
   TurnEvaluation,
 } from "./lib/interviewApi";
-import { InterviewWSClient, ServerEvent } from "./lib/wsClient";
+import { ConnState, InterviewWSClient, ServerEvent } from "./lib/wsClient";
+import { checkBackend, describeMicError } from "./lib/status";
+import { InterviewHistory } from "./components/InterviewHistory";
 
 interface TranscriptTurn {
   id: string;
@@ -44,6 +46,7 @@ export default function App() {
   const [token, setToken] = useState<string | null>(() => tokenStore.get());
   const [user, setUser] = useState<AuthUser | null>(null);
   const [authOpen, setAuthOpen] = useState<null | "login" | "signup">(null);
+  const [backendUp, setBackendUp] = useState(true);
 
   useEffect(() => {
     let alive = true;
@@ -60,6 +63,21 @@ export default function App() {
     };
   }, [token]);
 
+  // Error state: poll /health so a stopped backend shows a banner instead of silent failures.
+  useEffect(() => {
+    let alive = true;
+    const probe = async () => {
+      const up = await checkBackend(API_BASE_URL);
+      if (alive) setBackendUp(up);
+    };
+    void probe();
+    const id = window.setInterval(probe, backendUp ? 15000 : 4000);
+    return () => {
+      alive = false;
+      window.clearInterval(id);
+    };
+  }, [backendUp]);
+
   const signOut = async () => {
     if (token) await logout(API_BASE_URL, token).catch(() => undefined);
     tokenStore.clear();
@@ -67,9 +85,8 @@ export default function App() {
     setUser(null);
   };
 
-  const [connState, setConnState] = useState<
-    "disconnected" | "connecting" | "connected" | "error"
-  >("disconnected");
+  const [connState, setConnState] = useState<ConnState>("disconnected");
+  const [historyKey, setHistoryKey] = useState(0);
   const [muted, setMuted] = useState(false);
   const [aiState, setAiState] = useState<AiState>("idle");
   const [startedAt, setStartedAt] = useState<number | null>(null);
@@ -207,6 +224,7 @@ export default function App() {
 
       case "memory.updated":
         setMemoryRefreshKey((k) => k + 1);
+        setHistoryKey((k) => k + 1);
         break;
 
       default:
@@ -238,14 +256,13 @@ export default function App() {
         (pcm) => client.sendAudioChunk(pcm),
         (rms) => setMicLevel(Math.min(1, rms * 5))
       );
-    } catch {
-      setMicError(
-        "Microphone unavailable. Type your answers in the box below the call instead."
-      );
+    } catch (err) {
+      setMicError(describeMicError(err));
     }
   };
 
   const endCall = () => {
+    setConnState("disconnected");
     micRef.current?.stop();
     micRef.current = null;
     wsRef.current?.disconnect();
@@ -318,6 +335,33 @@ export default function App() {
           </button>
         </div>
       </nav>
+
+      {!backendUp && (
+        <div className="status-banner" role="alert">
+          Can't reach the Callback server at {API_BASE_URL}. Is the backend running?
+          <button type="button" className="link-btn" onClick={() => void checkBackend(API_BASE_URL).then(setBackendUp)}>
+            Try again
+          </button>
+        </div>
+      )}
+      {connState === "lost" && (
+        <div className="status-banner" role="alert">
+          The call dropped. Reconnect to start a fresh call with the same prep sheet.
+          <button
+            type="button"
+            className="link-btn"
+            onClick={() => {
+              endCall();
+              void startCall();
+            }}
+          >
+            Reconnect
+          </button>
+          <button type="button" className="link-btn" onClick={endCall}>
+            Dismiss
+          </button>
+        </div>
+      )}
 
       <header className="hero" id="top">
         <p className="kicker">Voice mock interviews · resume-grounded · remembers your gaps</p>
@@ -419,6 +463,7 @@ export default function App() {
                 questionIndex={stageInfo.questionIndex}
                 totalQuestions={stageInfo.totalQuestions || plan?.core_questions.length || 0}
               />
+              <InterviewHistory apiBaseUrl={API_BASE_URL} token={user ? token : null} refreshKey={historyKey} />
               <div id="notebook">
                 <MemoryProfilePanel
                   apiBaseUrl={API_BASE_URL}

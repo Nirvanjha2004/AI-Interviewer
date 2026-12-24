@@ -9,3 +9,4 @@ import os
 os.environ.setdefault("LEDGER_DB_PATH", ":memory:")
 os.environ.setdefault("MEMORY_DB_PATH", ":memory:")
 os.environ.setdefault("AUTH_DB_PATH", ":memory:")
+os.environ.setdefault("HISTORY_DB_PATH", ":memory:")

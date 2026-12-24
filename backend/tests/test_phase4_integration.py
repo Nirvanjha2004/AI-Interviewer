@@ -110,6 +110,10 @@ def test_memory_api_edit_and_delete_are_owner_scoped_and_audited():
     alex = login(client, "alex@example.com")
     sam = login(client, "sam@example.com")
     run_interview(client, alex, WEAK)
+    # the finished interview is saved to alex's history, not sam's
+    history = client.get("/api/interviews", headers=alex).json()["interviews"]
+    assert len(history) == 1 and history[0]["turns_evaluated"] >= 1
+    assert client.get("/api/interviews", headers=sam).json()["interviews"] == []
     mem = client.get("/api/memory", headers=alex).json()["memories"][0]
 
     # another user cannot touch it
