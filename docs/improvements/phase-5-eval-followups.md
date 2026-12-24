@@ -39,3 +39,21 @@ One run per persona, deterministic scripts, so results are repeatable but cover 
 - Costs come from the pricing table on estimated tokens, not provider invoices.
 - Memory (Phase 4) is exercised per persona (`user_id=eval-<id>`) but not judged; there is no "memory improved the interview" metric yet.
 - The in-process server shares one process with the bots; a heavy suite may measure event-loop contention as latency.
+
+### 7. The `--audio` mode was never run (not even on mock providers)
+`--audio` (and the audio path inside `--suite full`) makes candidates speak through VAD -> STT instead of sending text. It is written but **has not been executed once**. On mock STT it would not work as a quality test anyway: the mock STT returns scripted sentences regardless of the audio, so the judges would see text that differs from what the persona "said". Treat it as untested until it runs against a live STT.
+
+### 8. Speed and runtime
+- The mock TTS speaks in real time, so a 13-turn interview takes ~45 s and the full suite ~80 s (all personas run at once, so it is bounded by the slowest). I added `mock_tts_chunk_delay_s` (default 0.015, eval uses 0.004), but **on Windows asyncio sleeps in ~15 ms steps, so it makes no difference there**; it only helps on Linux CI. For a truly fast Tier 1, make the mock TTS accept a speed factor instead of sleeping per chunk.
+- The backend test suite grew from ~40 s to ~2 min because the harness tests run real interviews. Fine for CI, annoying locally; consider a `slow` marker.
+- The hosted CI run is unmeasured; 33 concurrent sessions on a 2-core runner may be slower than here.
+
+### 9. Wider guardrail patterns can over-block
+The new injection patterns are tested against 3 honest engineering sentences, not a real corpus. Phrases like "show your prompt" or "rate me the best" would be blocked even in an innocent context. Collect real transcripts and measure the false-positive rate before shipping to users. Regex guardrails also remain easy to paraphrase around; an LLM or classifier check is the durable fix.
+
+### 10. Housekeeping
+- New dependency: `pyyaml` (declared in `backend/pyproject.toml`; `uv.lock` updated).
+- New setting: `MOCK_TTS_CHUNK_DELAY_S`.
+- Phase 2 files touched to fix harness findings: `guardrails.py`, `briefing.py`.
+- The INFO row "Templated Follow-Up Repeats" (~100 per run) is a real product-quality signal for mock mode: the fallback follow-up text is identical turn after turn. A live LLM will vary it, but the fallback is what users see when the LLM is down.
+- The Phase 5 branch (`feat/phase-5-eval-harness`) is committed locally and **not pushed**.
