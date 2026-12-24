@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import pytest
+
 from fastapi.testclient import TestClient
 
 from app.main import create_app
 
 
+@pytest.mark.slow
 def test_live_mid_interview_chaos_failover_and_telemetry_events():
     application = create_app()
     client = TestClient(application)

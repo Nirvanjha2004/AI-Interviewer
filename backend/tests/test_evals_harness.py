@@ -10,6 +10,8 @@ from evals.runner import main_async, parse_args, run_suite
 from evals.server import EvalServer, ci_settings
 from evals.simulator.personas import load_personas
 
+pytestmark = pytest.mark.slow
+
 SHORT = 4  # turns per interview: enough to exercise the behaviour, fast enough for a unit test
 
 

@@ -25,10 +25,12 @@ class Settings(BaseSettings):
     fallback_llm_api_key: str = ""
     fallback_llm_base_url: str = "https://api.groq.com/openai/v1"
     fallback_llm_model: str = "llama-3.3-70b-versatile"
-    ledger_db_path: str = ":memory:"
+    # File databases by default so costs and the coaching notebook survive restarts.
+    # Tests pin both to ":memory:" in tests/conftest.py.
+    ledger_db_path: str = "data/cost_ledger.db"
 
-    # Phase 4 Long-Term Memory ("memory.db" keeps the notebook across server restarts)
-    memory_db_path: str = ":memory:"
+    # Phase 4 Long-Term Memory
+    memory_db_path: str = "data/memory.db"
     memory_use_llm_judge: bool = False
 
     # Audio & VAD settings (16kHz mono 16-bit PCM in 20ms slices)

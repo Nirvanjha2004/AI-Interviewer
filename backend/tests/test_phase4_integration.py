@@ -1,10 +1,14 @@
 from __future__ import annotations
 
+import pytest
+
 from typing import List, Optional
 
 from fastapi.testclient import TestClient
 
 from app.main import create_app
+
+pytestmark = pytest.mark.slow
 
 RESUME = (
     "Alex Chen - Backend Engineer\n"
