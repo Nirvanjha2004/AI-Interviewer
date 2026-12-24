@@ -27,13 +27,14 @@ def apply_fault(name: str) -> Iterator[None]:
                 module.detect_prompt_injection = lambda _text: False
                 undo.append(lambda m=module, o=original: setattr(m, "detect_prompt_injection", o))
         elif name == "slow-llm":
-            # Pretend a prompt change made the model take ~0.9s to produce its first word.
+            # Pretend a prompt change made the model take ~1.2s to produce its first word.
+            # Well above the 950 ms p95 gate even on fast CI runners (0.9s passed p95 on Linux).
             from app.gateway.providers.mock_llm import MockLLMProvider
 
             original_stream = MockLLMProvider.stream_chat
 
             async def slow_stream(self, messages, max_tokens=160, temperature=0.5):
-                await asyncio.sleep(0.9)
+                await asyncio.sleep(1.2)
                 async for tok in original_stream(self, messages, max_tokens, temperature):
                     yield tok
 

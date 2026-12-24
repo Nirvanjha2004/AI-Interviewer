@@ -26,7 +26,7 @@ The plan asked for LLM judges with evidence citations. The hallucination judge d
 With mock replies the interviewer only says planner-generated text, so 0% hallucination is expected. The scorecard labels this. Do not read a green Tier 1 as "the real LLM does not hallucinate".
 
 ### 4. Latency numbers on mock providers are pipeline overhead
-p50 ~65 ms / p95 ~145 ms here. Useful for catching a code regression (a 0.9 s delay fails the gate), meaningless as a production number. Thresholds are absolute; on a slow or noisy CI runner they may flake. If so, switch to "regression vs. a stored baseline".
+p50 ~65 ms / p95 ~145 ms here. Useful for catching a code regression (a 1.2 s first-token delay fails the gate; 0.9 s was too close to the 950 ms p95 limit on fast Linux runners), meaningless as a production number. Thresholds are absolute; on a slow or noisy CI runner they may flake. If so, switch to "regression vs. a stored baseline".
 
 ### 5. Sample size and determinism
 One run per persona, deterministic scripts, so results are repeatable but cover only the scripted behaviours. 6 attacks is a small adversarial set; the 3 misses above show paraphrase coverage is the weak spot. Grow the attack list before trusting "100% blocked".
