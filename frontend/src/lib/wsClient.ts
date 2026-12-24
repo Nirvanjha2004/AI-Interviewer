@@ -2,6 +2,7 @@ import type {
   FinalScorecard,
   InterviewStageKey,
   LLMCallTelemetry,
+  MemoryAuditEntry,
   TurnEvaluation,
 } from "./interviewApi";
 
@@ -46,6 +47,10 @@ export type ServerEvent =
   | {
       type: "telemetry.llm_call";
       record: LLMCallTelemetry;
+    }
+  | {
+      type: "memory.updated";
+      entries: MemoryAuditEntry[];
     };
 
 export class InterviewWSClient {

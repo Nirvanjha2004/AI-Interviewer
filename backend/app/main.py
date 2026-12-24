@@ -22,6 +22,10 @@ from app.gateway.providers.base import LLMProvider
 from app.gateway.providers.mock_llm import MockLLMProvider
 from app.gateway.providers.openai_compat import OpenAICompatProvider
 from app.gateway.router import LLMGateway
+from app.memory.reconciler import LLMMemoryJudge
+from app.memory.schemas import MemoryAuditEntry, MemoryOp
+from app.memory.service import MemoryService
+from app.memory.store import MemoryStore
 from app.voice.llm_base import MockStreamingLLM, OpenAICompatStreamingLLM, StreamingLLM
 from app.voice.protocol import SessionReadyEvent, parse_client_message
 from app.voice.session import VoiceSession
@@ -39,6 +43,12 @@ logger = logging.getLogger(__name__)
 
 class ChaosConfigRequest(BaseModel):
     primary_outage: bool
+
+
+class MemoryEditRequest(BaseModel):
+    topic: Optional[str] = None
+    summary: Optional[str] = None
+    latest_score: Optional[float] = None
 
 
 def _extract_mock_reply(messages: List[Dict[str, str]]) -> str:
@@ -115,15 +125,21 @@ def create_app(cfg: Settings = settings) -> FastAPI:
     pool = HttpClientPool()
     ledger = CostLedger(db_path=cfg.ledger_db_path)
     gateway = build_gateway(cfg, pool=pool, ledger=ledger)
+    memory_store = MemoryStore(db_path=cfg.memory_db_path)
+    memory = MemoryService(
+        memory_store,
+        judge=LLMMemoryJudge(gateway) if cfg.memory_use_llm_judge else None,
+    )
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         yield
         await pool.close()
         ledger.close()
+        memory_store.close()
 
     application = FastAPI(
-        title="Voice Mock Interviewer — Phase 3 LLM Plumbing Gateway",
+        title="Voice Mock Interviewer — Phase 4 Long-Term Memory",
         lifespan=lifespan,
     )
     application.add_middleware(
@@ -179,6 +195,7 @@ def create_app(cfg: Settings = settings) -> FastAPI:
         jd_text: str = Form(...),
         resume_text: Optional[str] = Form(default=None),
         resume_file: Optional[UploadFile] = File(default=None),
+        user_id: str = Form(default="local"),
     ) -> dict:
         """Upload Resume (PDF/TXT) or paste Resume text + JD -> returns compact Interview Prep Sheet."""
         cleaned_jd = normalize_text(jd_text)
@@ -203,8 +220,57 @@ def create_app(cfg: Settings = settings) -> FastAPI:
             )
 
         plan = build_interview_plan(resume_text=cleaned_resume, jd_text=cleaned_jd)
+        plan = plan.model_copy(update={"user_id": user_id.strip() or "local"})
+        # Phase 4: weave the returning candidate's weak areas into this plan
+        plan = memory.personalize_plan(plan)
         plan_store[plan.plan_id] = plan
         return plan.model_dump()
+
+    # ── Phase 4: Coaching Notebook (transparency & control) ─────────────────
+
+    @application.get("/api/memory")
+    async def list_memory(user_id: str = Query(default="local")) -> dict:
+        return {
+            "memories": [m.model_dump(mode="json") for m in memory_store.list_memories(user_id)],
+            "audit": [a.model_dump(mode="json") for a in memory_store.get_audit_log(user_id)],
+        }
+
+    def _owned_memory(memory_id: str, user_id: str):
+        item = memory_store.get(memory_id)
+        if item is None or item.user_id != user_id:
+            raise HTTPException(status_code=404, detail="Memory not found.")
+        return item
+
+    @application.patch("/api/memory/{memory_id}")
+    async def edit_memory(
+        memory_id: str, body: MemoryEditRequest, user_id: str = Query(default="local")
+    ) -> dict:
+        item = _owned_memory(memory_id, user_id)
+        updated = memory_store.update(
+            memory_id, topic=body.topic, summary=body.summary, latest_score=body.latest_score
+        )
+        memory_store.log_audit(
+            MemoryAuditEntry(
+                user_id=user_id, session_id="manual", op=MemoryOp.UPDATE, memory_id=memory_id,
+                topic=updated.topic if updated else item.topic, reason="Edited manually by user.",
+                before_score=item.latest_score, after_score=updated.latest_score if updated else None,
+                message=f'You edited "{item.topic}".',
+            )
+        )
+        return updated.model_dump(mode="json") if updated else {}
+
+    @application.delete("/api/memory/{memory_id}")
+    async def delete_memory(memory_id: str, user_id: str = Query(default="local")) -> dict:
+        item = _owned_memory(memory_id, user_id)
+        memory_store.hard_delete(memory_id, user_id)
+        memory_store.log_audit(
+            MemoryAuditEntry(
+                user_id=user_id, session_id="manual", op=MemoryOp.DELETE, memory_id=memory_id,
+                topic=item.topic, reason="Deleted manually by user.",
+                before_score=item.latest_score, message=f'You deleted "{item.topic}".',
+            )
+        )
+        return {"deleted": memory_id}
 
     @application.websocket("/ws/interview")
     async def interview_ws(
@@ -235,6 +301,13 @@ def create_app(cfg: Settings = settings) -> FastAPI:
         else:
             llm = build_llm(cfg)
 
+        async def ingest_memory(scorecard, user_turns) -> List[dict]:
+            assert plan is not None
+            result = await memory.ingest_session(
+                plan.user_id, session.session_id, scorecard, user_turns
+            )
+            return [a.model_dump(mode="json") for a in result.audit]
+
         session = VoiceSession(
             emit=emit,
             vad=vad,
@@ -243,6 +316,7 @@ def create_app(cfg: Settings = settings) -> FastAPI:
             tts=build_tts(cfg),
             state_machine=state_machine,
             scorer=scorer,
+            on_wrap_up=ingest_memory if plan is not None else None,
         )
 
         await emit(

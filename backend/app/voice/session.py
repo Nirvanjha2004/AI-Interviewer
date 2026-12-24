@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import logging
 import uuid
 from typing import TYPE_CHECKING, Awaitable, Callable, Dict, List, Optional, Set
 
@@ -13,6 +14,7 @@ from app.voice.protocol import (
     AudioChunkEvent,
     AudioClearEvent,
     InterviewScorecardEvent,
+    MemoryUpdatedEvent,
     MetricsTurnEvent,
     STTFinalEvent,
     STTPartialEvent,
@@ -26,10 +28,13 @@ from app.voice.tts_base import StreamingTTS
 from app.voice.vad import VADEventType, VoiceActivityDetector
 
 if TYPE_CHECKING:
+    from app.agents.schemas import FinalScorecard
     from app.agents.scorer import ScorerAgent
     from app.agents.state_machine import InterviewStateMachine
 
 EventEmitter = Callable[[dict], Awaitable[None]]
+# Phase 4: (scorecard, candidate_turns) -> memory audit entries (as dicts)
+WrapUpHook = Callable[["FinalScorecard", List[str]], Awaitable[List[dict]]]
 
 
 class VoiceSession:
@@ -48,6 +53,7 @@ class VoiceSession:
         session_id: Optional[str] = None,
         state_machine: Optional[InterviewStateMachine] = None,
         scorer: Optional[ScorerAgent] = None,
+        on_wrap_up: Optional[WrapUpHook] = None,
     ) -> None:
         self.session_id = session_id or str(uuid.uuid4())
         self._emit = emit
@@ -58,6 +64,7 @@ class VoiceSession:
         self.latency = latency or LatencyTracker()
         self.state_machine = state_machine
         self.scorer = scorer
+        self.on_wrap_up = on_wrap_up
 
         self.history: List[Dict[str, str]] = []
         self.muted: bool = False
@@ -237,10 +244,22 @@ class VoiceSession:
                 await self._emit(
                     InterviewScorecardEvent(scorecard=scorecard.model_dump()).model_dump()
                 )
+                await self._run_wrap_up_hook(scorecard)
 
         task = asyncio.create_task(_run_scorer())
         self._bg_tasks.add(task)
         task.add_done_callback(self._bg_tasks.discard)
+
+    async def _run_wrap_up_hook(self, scorecard: FinalScorecard) -> None:
+        """Phase 4: let the Coaching Notebook learn from this session (never breaks the call)."""
+        if self.on_wrap_up is None:
+            return
+        try:
+            user_turns = [m["content"] for m in self.history if m.get("role") == "user"]
+            entries = await self.on_wrap_up(scorecard, user_turns)
+            await self._emit(MemoryUpdatedEvent(entries=entries).model_dump())
+        except Exception:  # noqa: BLE001
+            logging.getLogger(__name__).exception("Memory ingestion failed")
 
     async def _start_ai_response(self, turn_id: int, user_text: str) -> None:
         self.history.append({"role": "user", "content": user_text})

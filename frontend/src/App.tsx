@@ -1,12 +1,14 @@
 import React, { useEffect, useRef, useState } from "react";
 import { GatewayTelemetryBar } from "./components/GatewayTelemetryBar";
 import { LiveScoreDrawer } from "./components/LiveScoreDrawer";
+import { MemoryProfilePanel } from "./components/MemoryProfilePanel";
 import { SetupForm } from "./components/SetupForm";
 import { StageProgressBar } from "./components/StageProgressBar";
 import { MicAudioCapture } from "./lib/audioCapture";
 import { StreamingAudioPlayer } from "./lib/audioPlayer";
 import {
   buildInterviewWsUrl,
+  DEFAULT_USER_ID,
   FinalScorecard,
   InterviewPlan,
   InterviewStageKey,
@@ -65,6 +67,8 @@ export default function App() {
   const [evaluations, setEvaluations] = useState<TurnEvaluation[]>([]);
   const [scorecard, setScorecard] = useState<FinalScorecard | null>(null);
   const [llmCalls, setLlmCalls] = useState<LLMCallTelemetry[]>([]);
+  // Phase 4: bumped when the server reports a notebook update so the panel reloads
+  const [memoryRefreshKey, setMemoryRefreshKey] = useState(0);
 
   const wsRef = useRef<InterviewWSClient | null>(null);
   const micRef = useRef<MicAudioCapture | null>(null);
@@ -157,6 +161,10 @@ export default function App() {
         setLlmCalls((prev) => [...prev, ev.record]);
         break;
 
+      case "memory.updated":
+        setMemoryRefreshKey((k) => k + 1);
+        break;
+
       default:
         break;
     }
@@ -224,10 +232,10 @@ export default function App() {
     <main className="studio-shell">
       <header className="studio-header">
         <div className="studio-title">
-          <h1>Voice Mock Interviewer — Phase 3</h1>
+          <h1>Voice Mock Interviewer — Phase 4</h1>
           <p>
-            Live Voice Loop · Multi-Agent Brain · LLM Gateway (Pooling,
-            Fallback & Cost Ledger)
+            Live Voice Loop · Multi-Agent Brain · LLM Gateway · Long-Term
+            Coaching Memory
           </p>
         </div>
 
@@ -368,9 +376,21 @@ export default function App() {
         </button>
       </form>
 
+      {plan?.coaching_note && (
+        <p className="memory-note" role="note">
+          Returning-candidate coaching note: {plan.coaching_note}
+        </p>
+      )}
+
       {(plan || evaluations.length > 0 || scorecard) && (
         <LiveScoreDrawer evaluations={evaluations} scorecard={scorecard} />
       )}
+
+      <MemoryProfilePanel
+        apiBaseUrl={API_BASE_URL}
+        userId={DEFAULT_USER_ID}
+        refreshKey={memoryRefreshKey}
+      />
     </main>
   );
 }

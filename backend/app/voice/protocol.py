@@ -126,6 +126,13 @@ class TelemetryLLMCallEvent(BaseModel):
     record: dict
 
 
+class MemoryUpdatedEvent(BaseModel):
+    """Phase 4: what the Coaching Notebook did (ADD/UPDATE/DELETE/IGNORE) after this session."""
+
+    type: Literal["memory.updated"] = "memory.updated"
+    entries: list[dict]
+
+
 ServerEvent = Union[
     SessionReadyEvent,
     VADStatusEvent,
@@ -139,4 +146,5 @@ ServerEvent = Union[
     ScorerTurnEvaluatedEvent,
     InterviewScorecardEvent,
     TelemetryLLMCallEvent,
+    MemoryUpdatedEvent,
 ]

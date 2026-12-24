@@ -35,6 +35,9 @@ class InterviewPlan(BaseModel):
     core_questions: List[CoreQuestion] = Field(default_factory=list)
     resume_excerpt: str = ""
     jd_excerpt: str = ""
+    # Phase 4: who is practising, and the returning-candidate briefing built from their memories.
+    user_id: str = "local"
+    coaching_note: str = ""
 
 
 class TurnEvaluation(BaseModel):

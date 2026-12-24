@@ -97,8 +97,17 @@ Good memory systems never feel like a secret black box. In the UI, the user gets
 
 ## 5. How We Know Phase 4 Is Done (Checklist)
 
-- [ ] Finish **Session 1** where you deliberately botch a question on *rate limiting* and mention random small talk (*"my cat jumped on my desk"*).
-- [ ] Check the **Memory Audit Log**: verify *rate limiting* triggered **`ADD`**, while the cat comment triggered **`IGNORE`**.
-- [ ] Run **Session 2** for a similar role: verify the Interviewer naturally brings up a scenario involving *rate limiting*, give a medium-improved answer, and verify the memory log triggers **`UPDATE`**.
-- [ ] Nail the *rate limiting* follow-up completely in **Session 3** and verify the Reconciler triggers **`DELETE`** (marking the weak spot resolved!).
-- [ ] Automated lifecycle test (`pytest backend/tests/test_memory_lifecycle.py`) passes all four operations (`ADD`, `UPDATE`, `DELETE`, `IGNORE`).
+- [x] *(Covered by `test_phase4_integration.py` over the real websocket; live-voice demo still to do by hand.)* Finish **Session 1** where you deliberately botch a question on *rate limiting* and mention random small talk (*"my cat jumped on my desk"*).
+- [x] Check the **Memory Audit Log**: verify *rate limiting* triggered **`ADD`**, while the cat comment triggered **`IGNORE`**.
+- [x] Run **Session 2** for a similar role: verify the Interviewer naturally brings up a scenario involving *rate limiting*, give a medium-improved answer, and verify the memory log triggers **`UPDATE`**.
+- [x] Nail the *rate limiting* follow-up completely in **Session 3** and verify the Reconciler triggers **`DELETE`** (marking the weak spot resolved!).
+- [x] Automated lifecycle test (`pytest backend/tests/test_memory_lifecycle.py`) passes all four operations (`ADD`, `UPDATE`, `DELETE`, `IGNORE`).
+
+### Implementation notes (as built)
+
+- **Embeddings:** `HashingEmbedder` is an offline, deterministic stand-in (hashed words + a small concept map), applied to the short *topic* string only (`similarity >= 0.78` = same skill). Swap in a real embedding model behind the `Embedder` protocol.
+- **Extractor:** derives observations from the Scorer's structured cards (not an LLM). **Reconciler:** deterministic rules by default; set `MEMORY_USE_LLM_JUDGE=true` to let the Phase 3 gateway (`role="memory"`) decide, with invalid output falling back to the rules and a code-level guard so an LLM can never retire a weak area without evidence.
+- **Identity:** no auth yet; notebooks are keyed by a `user_id` (defaults to `"local"`).
+- **Persistence:** `MEMORY_DB_PATH` defaults to `:memory:` (forgets on restart); `.env.example` sets `data/memory.db`.
+- **Ingestion trigger:** runs when the final scorecard is emitted, so a call dropped before wrap-up learns nothing.
+- `DELETE` retires a memory as *mastered* (kept, `status=resolved`); the user's manual delete is a real delete.

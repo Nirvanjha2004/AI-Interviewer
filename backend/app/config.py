@@ -27,6 +27,10 @@ class Settings(BaseSettings):
     fallback_llm_model: str = "llama-3.3-70b-versatile"
     ledger_db_path: str = ":memory:"
 
+    # Phase 4 Long-Term Memory ("memory.db" keeps the notebook across server restarts)
+    memory_db_path: str = ":memory:"
+    memory_use_llm_judge: bool = False
+
     # Audio & VAD settings (16kHz mono 16-bit PCM in 20ms slices)
     sample_rate: int = 16000
     chunk_ms: int = 20
