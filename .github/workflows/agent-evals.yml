@@ -60,6 +60,15 @@ jobs:
       - name: Production build
         run: npm run build
 
+  docker:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build, start and smoke-test both containers
+        run: bash scripts/docker-smoke.sh
+
   # Tier 2: nightly or on demand. Needs live provider secrets; real end-to-end TTFA and judge quality.
   tier2:
     if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.suite == 'full')

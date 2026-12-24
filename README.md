@@ -43,6 +43,25 @@ Open `http://localhost:3000`:
 
 The frontend reads `VITE_API_URL` and `VITE_WS_URL` (defaults: `http://localhost:8000`, `ws://localhost:8000/ws/interview`).
 
+## Run with Docker
+
+```bash
+docker compose up --build
+```
+
+Frontend on http://localhost:3000, backend on http://localhost:8000. Accounts, notebook and history are kept in the `callback-data` volume (`docker compose down -v` deletes them). For live providers, copy `backend/.env.example` to `backend/.env` and fill in keys; compose picks it up if present.
+
+**Deploying elsewhere:** the browser talks to the backend directly, so build the frontend with URLs the browser can reach and allow that origin on the backend:
+
+```bash
+PUBLIC_API_URL=https://api.example.com PUBLIC_WS_URL=wss://api.example.com/ws/interview \
+FRONTEND_ORIGIN=https://app.example.com docker compose up --build -d
+```
+
+Put both behind HTTPS (the browser only allows the microphone on `https://` or `localhost`) and make sure your proxy forwards WebSocket upgrades for `/ws/interview`. SQLite is fine for one backend instance; run more than one and you need a shared database.
+
+`scripts/docker-smoke.sh` builds both images, starts them, signs up, prepares a plan, checks CORS and that data survives a restart. CI runs it on every push.
+
 ## Tests
 
 ```powershell
