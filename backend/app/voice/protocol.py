@@ -16,9 +16,13 @@ class ClientControlMessage(BaseModel):
         "client.stop_session",
         "client.mute",
         "client.text_input",
+        "client.playback_mark",
     ]
     muted: Optional[bool] = None
     text: Optional[str] = None
+    # client.playback_mark: the browser has finished playing audio chunk `seq` of `turn_id`
+    turn_id: Optional[int] = None
+    seq: Optional[int] = None
 
 
 def parse_client_message(payload: dict) -> ClientControlMessage:
@@ -73,6 +77,8 @@ class AudioChunkEvent(BaseModel):
     seq: int
     sample_rate: int = 16000
     pcm_b64: str
+    # Index of the sentence/clause within the turn this chunk belongs to
+    clause: int = 0
 
 
 class AudioClearEvent(BaseModel):

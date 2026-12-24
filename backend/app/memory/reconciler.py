@@ -32,7 +32,7 @@ class MemoryJudge(Protocol):
     """Optional LLM brain: returns a decision, or None to fall back to the built-in rules."""
 
     async def decide(
-        self, observation: Observation, candidates: Sequence[Candidate]
+        self, observation: Observation, candidates: Sequence[Candidate], session_id: str = ""
     ) -> Optional[MemoryDecision]: ...
 
 
@@ -132,12 +132,16 @@ class LLMMemoryJudge:
         ]
 
     async def decide(
-        self, observation: Observation, candidates: Sequence[Candidate]
+        self, observation: Observation, candidates: Sequence[Candidate], session_id: str = ""
     ) -> Optional[MemoryDecision]:
         try:
             raw = ""
             async for chunk in self.gateway.stream_text(
-                self.build_messages(observation, candidates), role="memory", max_tokens=200, temperature=0.0
+                self.build_messages(observation, candidates),
+                role="memory",
+                session_id=session_id or "default",  # cost shows up on the interview it came from
+                max_tokens=200,
+                temperature=0.0,
             ):
                 raw += chunk
             match = re.search(r"\{.*\}", raw, re.DOTALL)
@@ -162,13 +166,13 @@ class Reconciler:
         self.judge = judge
         self.threshold = threshold
 
-    async def _decide(self, user_id: str, obs: Observation) -> MemoryDecision:
+    async def _decide(self, user_id: str, obs: Observation, session_id: str = "") -> MemoryDecision:
         if obs.is_noise:
             return rule_decide(obs, [], self.threshold)
         candidates = self.store.search(user_id, self.store.embedder.embed(obs.topic), top_k=TOP_K)
         decision: Optional[MemoryDecision] = None
         if self.judge is not None:
-            decision = await self.judge.decide(obs, candidates)
+            decision = await self.judge.decide(obs, candidates, session_id=session_id)
             if decision is not None and not self._is_valid(decision, candidates):
                 decision = None
         if decision is None:
@@ -195,7 +199,7 @@ class Reconciler:
     ) -> List[MemoryAuditEntry]:
         audit: List[MemoryAuditEntry] = []
         for obs in observations:
-            decision = await self._decide(user_id, obs)
+            decision = await self._decide(user_id, obs, session_id)
             audit.append(self._apply(user_id, session_id, obs, decision))
         return audit
 

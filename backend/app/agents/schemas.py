@@ -75,3 +75,5 @@ class FinalScorecard(BaseModel):
     weak_areas: List[str] = Field(default_factory=list)
     recommendation: str
     turn_evaluations: List[TurnEvaluation] = Field(default_factory=list)
+    # True when the candidate left before Wrap-Up; built from the answers graded so far.
+    partial: bool = False

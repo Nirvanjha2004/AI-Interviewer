@@ -78,6 +78,10 @@ class VoiceSession:
         self._bg_tasks: Set[asyncio.Task] = set()
         self._last_question_asked: str = ""
         self._scorecard_emitted: bool = False
+        # Batch 4: playback marks. turn_id -> last audio seq the browser finished playing,
+        # and for the current reply, the last seq of each clause.
+        self._played_seq: Dict[int, int] = {}
+        self._clause_end_seq: List[int] = []
 
     def set_muted(self, muted: bool) -> None:
         self.muted = muted
@@ -194,13 +198,44 @@ class VoiceSession:
         if pending:
             await asyncio.wait_for(asyncio.gather(*pending, return_exceptions=True), timeout=timeout)
 
-    async def close(self) -> None:
+    def handle_playback_mark(self, turn_id: int, seq: int) -> None:
+        """The browser finished playing chunk `seq` of `turn_id` (used to trim history on barge-in)."""
+        self._played_seq[turn_id] = max(seq, self._played_seq.get(turn_id, -1))
+
+    async def _safe_emit(self, event: dict) -> None:
+        """Background work must not die because the browser already went away."""
+        try:
+            await self._emit(event)
+        except Exception:  # noqa: BLE001
+            logging.getLogger(__name__).debug("emit after disconnect dropped", exc_info=True)
+
+    async def _ingest_partial_session(self, timeout: float) -> None:
+        """Candidate left before Wrap-Up: still let the notebook learn from what was graded."""
+        if self.on_wrap_up is None or self.scorer is None:
+            return
+        with contextlib.suppress(asyncio.TimeoutError):
+            await self.wait_background_tasks(timeout=timeout)
+        if self._scorecard_emitted or not self.scorer.evaluations:
+            return
+        self._scorecard_emitted = True
+        scorecard = self.scorer.compile_final_scorecard().model_copy(update={"partial": True})
+        try:
+            user_turns = [m["content"] for m in self.history if m.get("role") == "user"]
+            await self.on_wrap_up(scorecard, user_turns)
+        except Exception:  # noqa: BLE001
+            logging.getLogger(__name__).exception("Partial-session memory ingestion failed")
+
+    async def close(self, drain_timeout: float = 10.0) -> None:
         task = self._active_response_task
         if task and not task.done():
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await task
         self._active_response_task = None
+        # Let in-flight grades and the wrap-up hook finish; save a partial session if needed.
+        await self._ingest_partial_session(timeout=drain_timeout)
+        with contextlib.suppress(asyncio.TimeoutError):
+            await self.wait_background_tasks(timeout=drain_timeout)
         for bg in list(self._bg_tasks):
             if not bg.done():
                 bg.cancel()
@@ -235,13 +270,21 @@ class VoiceSession:
             )
             if self.state_machine is not None:
                 self.state_machine.record_scorer_evaluation(evaluation)
-            await self._emit(
+            await self._safe_emit(
                 ScorerTurnEvaluatedEvent(evaluation=evaluation.model_dump()).model_dump()
             )
             if emit_scorecard_after and not self._scorecard_emitted:
                 self._scorecard_emitted = True
+                # Earlier answers may still be grading (slow LLM scorer): wait for them first.
+                me = asyncio.current_task()
+                others = [t for t in list(self._bg_tasks) if t is not me and not t.done()]
+                if others:
+                    with contextlib.suppress(asyncio.TimeoutError):
+                        await asyncio.wait_for(
+                            asyncio.gather(*others, return_exceptions=True), timeout=15.0
+                        )
                 scorecard = self.scorer.compile_final_scorecard()
-                await self._emit(
+                await self._safe_emit(
                     InterviewScorecardEvent(scorecard=scorecard.model_dump()).model_dump()
                 )
                 await self._run_wrap_up_hook(scorecard)
@@ -257,13 +300,14 @@ class VoiceSession:
         try:
             user_turns = [m["content"] for m in self.history if m.get("role") == "user"]
             entries = await self.on_wrap_up(scorecard, user_turns)
-            await self._emit(MemoryUpdatedEvent(entries=entries).model_dump())
+            await self._safe_emit(MemoryUpdatedEvent(entries=entries).model_dump())
         except Exception:  # noqa: BLE001
             logging.getLogger(__name__).exception("Memory ingestion failed")
 
     async def _start_ai_response(self, turn_id: int, user_text: str) -> None:
         self.history.append({"role": "user", "content": user_text})
         self._active_spoken_clauses = []
+        self._clause_end_seq = []
 
         if self.state_machine is not None:
             answered_stage = self.state_machine.stage
@@ -317,6 +361,7 @@ class VoiceSession:
             nonlocal audio_seq
             if turn_id in self._cancelled_turn_ids:
                 return
+            clause_index = len(self._active_spoken_clauses)
             self._active_spoken_clauses.append(clause)
             async for pcm in self.tts.stream_audio(clause):
                 if turn_id in self._cancelled_turn_ids:
@@ -339,8 +384,13 @@ class VoiceSession:
                         seq=audio_seq,
                         sample_rate=self.tts.sample_rate,
                         pcm_b64=base64.b64encode(pcm).decode("ascii"),
+                        clause=clause_index,
                     ).model_dump()
                 )
+                if len(self._clause_end_seq) <= clause_index:
+                    self._clause_end_seq.append(audio_seq)
+                else:
+                    self._clause_end_seq[clause_index] = audio_seq
 
         try:
             async for token in self.llm.stream_reply(self.history):
@@ -360,8 +410,15 @@ class VoiceSession:
         except asyncio.CancelledError:
             raise
         finally:
-            # Record ONLY what was actually handed to the speaker before any interruption
-            spoken_text = " ".join(self._active_spoken_clauses).strip()
+            # Record ONLY what the candidate could have heard before any interruption.
+            # With playback marks from the browser that is the fully played clauses;
+            # without them (bots, old clients) it is what was handed to the speaker.
+            clauses = self._active_spoken_clauses
+            if turn_id in self._cancelled_turn_ids and turn_id in self._played_seq:
+                played = self._played_seq[turn_id]
+                ends = self._clause_end_seq
+                clauses = [c for i, c in enumerate(clauses) if i < len(ends) and ends[i] <= played]
+            spoken_text = " ".join(clauses).strip()
             if spoken_text:
                 self._last_question_asked = spoken_text
                 self.history.append({"role": "assistant", "content": spoken_text})

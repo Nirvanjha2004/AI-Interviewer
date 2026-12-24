@@ -9,7 +9,7 @@ import { AiState, RoomStage } from "./components/RoomStage";
 import { SetupForm } from "./components/SetupForm";
 import { StageProgressBar } from "./components/StageProgressBar";
 import { MicAudioCapture } from "./lib/audioCapture";
-import { StreamingAudioPlayer } from "./lib/audioPlayer";
+import { PlaybackMarker, StreamingAudioPlayer } from "./lib/audioPlayer";
 import {
   buildInterviewWsUrl,
   FinalScorecard,
@@ -181,7 +181,7 @@ export default function App() {
 
       case "audio.chunk":
         markSpeaking();
-        playerRef.current?.enqueueChunk(ev.turn_id, ev.pcm_b64, ev.sample_rate);
+        playerRef.current?.enqueueChunk(ev.turn_id, ev.pcm_b64, ev.sample_rate, ev.seq);
         break;
 
       case "audio.clear":
@@ -243,7 +243,11 @@ export default function App() {
     setStartedAt(Date.now());
     setAiState("idle");
 
-    playerRef.current = new StreamingAudioPlayer();
+    const marker = new PlaybackMarker(100);
+    playerRef.current = new StreamingAudioPlayer((turnId, seq) => {
+      const mark = marker.played(turnId, seq, performance.now());
+      if (mark) wsRef.current?.sendPlaybackMark(mark.turnId, mark.seq);
+    });
     const wsUrl = buildInterviewWsUrl(WS_BASE_URL, plan ? plan.plan_id : null);
     const client = new InterviewWSClient(wsUrl, handleServerEvent, setConnState);
     wsRef.current = client;

@@ -470,6 +470,8 @@ def create_app(cfg: Settings = settings) -> FastAPI:
                     msg = parse_client_message(raw)
                     if msg.type == "client.mute":
                         session.set_muted(bool(msg.muted))
+                    elif msg.type == "client.playback_mark" and msg.turn_id is not None and msg.seq is not None:
+                        session.handle_playback_mark(msg.turn_id, msg.seq)
                     elif msg.type == "client.text_input" and msg.text:
                         await session.handle_text_input(msg.text)
                     elif msg.type == "client.stop_session":

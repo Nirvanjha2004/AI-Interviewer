@@ -156,7 +156,7 @@ class FakeJudge:
     def __init__(self, decision: Optional[MemoryDecision]) -> None:
         self.decision = decision
 
-    async def decide(self, observation, candidates):
+    async def decide(self, observation, candidates, session_id=""):
         return self.decision
 
 
