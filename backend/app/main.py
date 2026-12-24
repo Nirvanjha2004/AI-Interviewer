@@ -81,7 +81,11 @@ def build_tts(cfg: Settings) -> StreamingTTS:
         return DeepgramAuraStreamingTTS(
             api_key=cfg.deepgram_api_key, sample_rate=cfg.sample_rate
         )
-    return MockStreamingTTS(sample_rate=cfg.sample_rate, chunk_ms=cfg.chunk_ms)
+    return MockStreamingTTS(
+        sample_rate=cfg.sample_rate,
+        chunk_ms=cfg.chunk_ms,
+        chunk_delay_s=cfg.mock_tts_chunk_delay_s,
+    )
 
 
 def build_gateway(cfg: Settings, pool: HttpClientPool, ledger: CostLedger) -> LLMGateway:

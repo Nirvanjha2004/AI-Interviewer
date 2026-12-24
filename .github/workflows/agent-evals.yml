@@ -1,0 +1,63 @@
+name: agent-evals
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "0 3 * * *"        # nightly Tier 2 (live providers)
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: "ci = mock providers (free) | full = live providers (costs money)"
+        default: ci
+        type: choice
+        options: [ci, full]
+
+jobs:
+  # Tier 1: runs on every PR / push. Mock providers, no secrets, free, ~2 minutes.
+  tier1:
+    if: github.event_name != 'schedule' && (github.event_name != 'workflow_dispatch' || inputs.suite == 'ci')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: Install backend
+        run: uv sync --project backend --extra dev --python 3.12
+      - name: Backend unit + integration tests
+        working-directory: backend
+        run: uv run pytest -q
+      - name: Eval suite (33 simulated candidates, mock providers)
+        run: uv run --project backend python -m evals.runner --suite ci --out evals/out/ci
+      - name: Upload scorecard
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: eval-scorecard-ci
+          path: evals/out/ci
+
+  # Tier 2: nightly or on demand. Needs live provider secrets; real end-to-end TTFA and judge quality.
+  tier2:
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.suite == 'full')
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      STT_PROVIDER: deepgram
+      TTS_PROVIDER: deepgram
+      LLM_PROVIDER: openai_compat
+      DEEPGRAM_API_KEY: ${{ secrets.DEEPGRAM_API_KEY }}
+      LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: Install backend
+        run: uv sync --project backend --extra dev --python 3.12
+      - name: Eval suite (live providers)
+        run: uv run --project backend python -m evals.runner --suite full --out evals/out/full
+      - name: Upload scorecard
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: eval-scorecard-full
+          path: evals/out/full

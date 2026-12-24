@@ -1,0 +1,5 @@
+Senior Backend Engineer
+Requirements:
+- Strong Python and FastAPI microservices design.
+- Deep PostgreSQL query optimization and Redis caching strategies.
+- Experience designing reliable distributed systems and rate limiting.

@@ -104,8 +104,14 @@ def build_interview_plan(
     ordered_topics = (overlap + jd_only)[:4]
 
     core_questions: List[CoreQuestion] = []
+    used_anchors: set[str] = set()
     for idx, topic in enumerate(ordered_topics):
-        anchor = next((h for h in highlights if topic.lower() in h.lower()), None)
+        # One resume bullet backs at most one question, so the interviewer never quotes it twice.
+        anchor = next(
+            (h for h in highlights if topic.lower() in h.lower() and h not in used_anchors), None
+        )
+        if anchor:
+            used_anchors.add(anchor)
         if anchor:
             question = (
                 f"On your resume you mentioned: {anchor.rstrip('.')}. "

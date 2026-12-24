@@ -13,6 +13,7 @@ dependencies = [
     "numpy>=2.0.0",
     "pypdf>=5.1.0",
     "python-multipart>=0.0.12",
+    "pyyaml>=6.0",
 ]
 
 [project.optional-dependencies]
@@ -28,4 +29,4 @@ silero = [
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
-pythonpath = ["."]
+pythonpath = [".", ".."]

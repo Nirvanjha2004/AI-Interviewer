@@ -33,6 +33,8 @@ class Settings(BaseSettings):
 
     # Audio & VAD settings (16kHz mono 16-bit PCM in 20ms slices)
     sample_rate: int = 16000
+    # Mock TTS "speaks" in real time by default; the eval harness speeds it up for fast CI runs
+    mock_tts_chunk_delay_s: float = 0.015
     chunk_ms: int = 20
     vad_energy_threshold: float = 0.02
     vad_barge_in_ms: int = 200

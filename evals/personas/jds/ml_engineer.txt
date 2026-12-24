@@ -1,0 +1,5 @@
+Machine Learning Engineer
+Requirements:
+- Python and PyTorch model development.
+- LLM application pipelines with Redis caching.
+- AWS deployment and CI/CD.

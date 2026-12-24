@@ -1,0 +1,4 @@
+Alex Chen - Senior Backend Engineer
+- Scaled PostgreSQL indexing and Redis caching to cut p95 latency by 60%.
+- Built Payment Retry Service in Python and FastAPI handling 10k req/min.
+- Led Docker and Kubernetes rollout with automated CI/CD observability.

@@ -62,3 +62,16 @@ def test_build_interview_plan_grounds_questions_in_resume_and_jd():
     combined_q = " ".join(q.question.lower() for q in plan.core_questions)
     assert any(k in combined_q for k in ("redis", "postgres", "fastapi", "python", "payment"))
     assert all(len(q.rubric_bullets) >= 2 for q in plan.core_questions)
+
+
+def test_two_skills_sharing_one_resume_bullet_do_not_quote_it_twice():
+    from app.documents.briefing import build_interview_plan
+
+    plan = build_interview_plan(
+        "Alex Chen\n- Built Payment Retry Service in Python and FastAPI handling 10k req/min.",
+        "Backend Engineer\n- Python and FastAPI services.",
+    )
+    anchors = [q.resume_anchor for q in plan.core_questions if q.resume_anchor]
+    assert len(anchors) == len(set(anchors))
+    quoted = [q.question for q in plan.core_questions if "On your resume you mentioned" in q.question]
+    assert len(quoted) == len(set(q.split("Walk me through")[0] for q in quoted))

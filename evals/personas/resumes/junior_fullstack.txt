@@ -1,0 +1,4 @@
+Sam Rivera - Junior Full-Stack Developer
+- Built a Node.js and React expense tracker with PostgreSQL storage.
+- Designed a GraphQL API used by a small team of 4 developers.
+- Wrote unit tests and set up basic CI/CD for a class project.

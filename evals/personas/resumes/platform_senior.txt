@@ -1,0 +1,4 @@
+Dana Okafor - Staff Platform Engineer
+- Designed Kafka event pipelines and Microservices handling 50k events per second.
+- Led Kubernetes and Docker migration on GCP, cutting deploy time by 70%.
+- Built distributed systems tooling with Rate Limiting and circuit breakers.

@@ -1,0 +1,4 @@
+Marcus Webb - Machine Learning Engineer
+- Built an LLM retrieval pipeline in Python that served 2M queries per day.
+- Trained and shipped PyTorch ranking models on AWS with automated CI/CD.
+- Reduced inference cost by 45% using batching and Redis result caching.

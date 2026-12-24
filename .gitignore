@@ -28,3 +28,6 @@ Thumbs.db
 .vscode/
 .idea/
 *.log
+
+# Eval harness output
+evals/out/
