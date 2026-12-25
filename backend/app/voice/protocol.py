@@ -98,6 +98,8 @@ class MetricsTurnEvent(BaseModel):
     llm_ttft_ms: float = Field(ge=0.0)
     tts_ttfa_ms: float = Field(ge=0.0)
     ttfa_ms: float = Field(ge=0.0)
+    # TTFA plus the end-of-turn silence the candidate already waited through
+    perceived_ms: Optional[float] = Field(default=None, ge=0.0)
 
 
 class StageChangedEvent(BaseModel):

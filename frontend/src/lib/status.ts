@@ -28,3 +28,21 @@ export function describeMicError(err: unknown): string {
       return "Microphone unavailable. Type your answers in the box below the call instead.";
   }
 }
+
+/** The silence the candidate sat through: end-of-turn wait + time to first audio (TTFA). */
+export function describeResponseTime(
+  metrics: { ttfaMs: number; perceivedMs: number | null } | null
+): { label: string; title: string } {
+  if (!metrics) {
+    return { label: "Wait —", title: "Silence between your last word and the interviewer's reply" };
+  }
+  const ttfa = Math.round(metrics.ttfaMs);
+  if (metrics.perceivedMs === null) {
+    return { label: `TTFA ${ttfa}ms`, title: "Time to first audio" };
+  }
+  const total = Math.round(metrics.perceivedMs);
+  return {
+    label: `Wait ${total}ms`,
+    title: `${total - ttfa}ms to be sure you finished + ${ttfa}ms to first audio (TTFA)`,
+  };
+}

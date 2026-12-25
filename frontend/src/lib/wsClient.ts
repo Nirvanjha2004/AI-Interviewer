@@ -27,6 +27,8 @@ export type ServerEvent =
       llm_ttft_ms: number;
       tts_ttfa_ms: number;
       ttfa_ms: number;
+      /** TTFA plus the end-of-turn silence; missing on older servers. */
+      perceived_ms?: number | null;
     }
   | {
       type: "stage.changed";

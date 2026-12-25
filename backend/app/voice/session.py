@@ -6,7 +6,8 @@ import contextlib
 import logging
 import time
 import uuid
-from typing import TYPE_CHECKING, Awaitable, Callable, Dict, List, Optional, Set
+from collections import deque
+from typing import TYPE_CHECKING, Awaitable, Callable, Deque, Dict, List, Optional, Set
 
 from app.voice.latency_tracker import LatencyTracker
 from app.voice.llm_base import SentenceChunker, StreamingLLM
@@ -37,6 +38,10 @@ if TYPE_CHECKING:
 EventEmitter = Callable[[dict], Awaitable[None]]
 # Phase 4: (scorecard, candidate_turns) -> memory audit entries (as dicts)
 WrapUpHook = Callable[["FinalScorecard", List[str]], Awaitable[List[dict]]]
+
+
+# Audio kept from just before the voice got loud enough to count (quiet word onsets).
+PREROLL_ONSET_CHUNKS = 5
 
 
 class VoiceSession:
@@ -78,6 +83,11 @@ class VoiceSession:
         # The latest reply: what was sent to the browser and how much of it was played.
         self._reply: Optional[ReplyPlayback] = None
         self._cancelled_turn_ids: set[int] = set()
+        # Mic audio heard while the VAD is still deciding. Sent to STT once speech is confirmed.
+        # The chunk that confirms speech is sent directly, hence the -1.
+        self._preroll: Deque[bytes] = deque(
+            maxlen=vad.min_speech_chunks - 1 + PREROLL_ONSET_CHUNKS
+        )
         self._listening_turn_id: int = 0
         self._bg_tasks: Set[asyncio.Task] = set()
         self._last_question_asked: str = ""
@@ -93,8 +103,9 @@ class VoiceSession:
 
     def set_muted(self, muted: bool) -> None:
         self.muted = muted
-        if muted and self.vad.is_speaking:
+        if muted:
             self.vad.reset()
+            self._preroll.clear()
 
     async def start_opening_greeting(self) -> None:
         """Emit the initial INTRO stage, then speak the greeting in the background.
@@ -144,8 +155,14 @@ class VoiceSession:
             self.stt.start_turn()
             await self._emit(VADStatusEvent(speaking=True).model_dump())
 
-        if self.vad.is_speaking:
-            partial = await self.stt.feed_audio(pcm_bytes)
+        if not self.vad.is_speaking:
+            if VADEventType.SPEECH_END not in events:
+                self._preroll.append(pcm_bytes)
+        else:
+            partial = None
+            for chunk in (*self._preroll, pcm_bytes):
+                partial = await self.stt.feed_audio(chunk) or partial
+            self._preroll.clear()
             if partial:
                 await self._emit(
                     STTPartialEvent(turn_id=self._listening_turn_id, text=partial).model_dump()
@@ -154,7 +171,9 @@ class VoiceSession:
         if VADEventType.SPEECH_END in events:
             await self._emit(VADStatusEvent(speaking=False).model_dump())
             turn_id = self._next_turn_id()
-            self.latency.mark_user_speech_ended(turn_id)
+            self.latency.mark_user_speech_ended(
+                turn_id, silence_ms=self.vad.end_of_turn_silence_ms
+            )
             final_text = (await self.stt.finalize()).strip()
             self.latency.mark_stt_final(turn_id)
             if final_text:
@@ -378,6 +397,7 @@ class VoiceSession:
                         llm_ttft_ms=metrics.llm_ttft_ms,
                         tts_ttfa_ms=metrics.tts_ttfa_ms,
                         ttfa_ms=metrics.ttfa_ms,
+                        perceived_ms=metrics.perceived_ms,
                     ).model_dump()
                 )
             await self._emit(

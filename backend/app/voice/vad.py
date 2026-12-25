@@ -35,7 +35,8 @@ class VoiceActivityDetector:
         self.energy_threshold = energy_threshold
         self.ai_speaking_threshold_multiplier = ai_speaking_threshold_multiplier
 
-        self._min_speech_chunks = max(1, round(barge_in_ms / chunk_ms))
+        self.end_of_turn_silence_ms = end_of_turn_silence_ms
+        self.min_speech_chunks = max(1, round(barge_in_ms / chunk_ms))
         self._min_silence_chunks = max(1, round(end_of_turn_silence_ms / chunk_ms))
 
         self.is_speaking: bool = False
@@ -70,7 +71,7 @@ class VoiceActivityDetector:
             self._consecutive_silence_chunks = 0
             self._consecutive_speech_chunks += 1
 
-            if not self.is_speaking and self._consecutive_speech_chunks >= self._min_speech_chunks:
+            if not self.is_speaking and self._consecutive_speech_chunks >= self.min_speech_chunks:
                 self.is_speaking = True
                 if ai_is_speaking:
                     events.append(VADEventType.BARGE_IN)

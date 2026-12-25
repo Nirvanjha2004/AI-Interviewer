@@ -19,7 +19,7 @@ import {
   TurnEvaluation,
 } from "./lib/interviewApi";
 import { ConnState, InterviewWSClient, ServerEvent } from "./lib/wsClient";
-import { checkBackend, describeMicError } from "./lib/status";
+import { checkBackend, describeMicError, describeResponseTime } from "./lib/status";
 import { InterviewHistory } from "./components/InterviewHistory";
 
 interface TranscriptTurn {
@@ -35,6 +35,7 @@ interface LastMetrics {
   llmMs: number;
   ttsMs: number;
   ttfaMs: number;
+  perceivedMs: number | null;
 }
 
 const API_BASE_URL =
@@ -198,6 +199,7 @@ export default function App() {
           llmMs: ev.llm_ttft_ms,
           ttsMs: ev.tts_ttfa_ms,
           ttfaMs: ev.ttfa_ms,
+          perceivedMs: ev.perceived_ms ?? null,
         });
         break;
 
@@ -296,6 +298,7 @@ export default function App() {
   };
 
   const isConnected = connState === "connected";
+  const responseTime = describeResponseTime(metrics);
 
   const lastAi = [...turns].reverse().find((t) => t.role === "ai");
   const scrollTo = (id: string) => document.getElementById(id)?.scrollIntoView({ behavior: "smooth" });
@@ -318,8 +321,8 @@ export default function App() {
             <span className="dot" />
             {isConnected ? "Live" : connState === "connecting" ? "Connecting" : "Offline"}
           </span>
-          <span className="conn" title="Time to first audio">
-            TTFA {metrics ? `${Math.round(metrics.ttfaMs)}ms` : "—"}
+          <span className="conn" title={responseTime.title}>
+            {responseTime.label}
           </span>
           {bargeInCount > 0 && <span className="conn warn">Interrupts {bargeInCount}</span>}
           {user ? (
