@@ -217,7 +217,7 @@ class CandidateBot:
                     elif not first_audio:
                         first_audio = True
                         side_tasks.extend(self._start_audio_behaviour(n))
-                elif kind == "audio.clear":
+                elif kind == "audio.clear" and ev["turn_id"] == rec.turn_id:
                     cleared = True
                     if ev["reason"] == "barge_in":
                         if self._barge_trigger_at is not None:

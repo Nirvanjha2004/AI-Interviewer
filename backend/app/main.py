@@ -456,7 +456,7 @@ def create_app(cfg: Settings = settings) -> FastAPI:
         )
 
         if plan is not None:
-            await session.send_opening_greeting()
+            await session.start_opening_greeting()
 
         try:
             while True:

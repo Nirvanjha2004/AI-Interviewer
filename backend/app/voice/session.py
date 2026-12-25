@@ -4,11 +4,13 @@ import asyncio
 import base64
 import contextlib
 import logging
+import time
 import uuid
 from typing import TYPE_CHECKING, Awaitable, Callable, Dict, List, Optional, Set
 
 from app.voice.latency_tracker import LatencyTracker
 from app.voice.llm_base import SentenceChunker, StreamingLLM
+from app.voice.playback import ReplyPlayback
 from app.voice.protocol import (
     AITextDeltaEvent,
     AudioChunkEvent,
@@ -54,6 +56,7 @@ class VoiceSession:
         state_machine: Optional[InterviewStateMachine] = None,
         scorer: Optional[ScorerAgent] = None,
         on_wrap_up: Optional[WrapUpHook] = None,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.session_id = session_id or str(uuid.uuid4())
         self._emit = emit
@@ -68,60 +71,63 @@ class VoiceSession:
 
         self.history: List[Dict[str, str]] = []
         self.muted: bool = False
-        self.is_ai_speaking: bool = False
         self.current_turn_id: int = 0
 
         self._active_response_task: Optional[asyncio.Task] = None
-        self._active_spoken_clauses: List[str] = []
+        self._clock = clock
+        # The latest reply: what was sent to the browser and how much of it was played.
+        self._reply: Optional[ReplyPlayback] = None
         self._cancelled_turn_ids: set[int] = set()
         self._listening_turn_id: int = 0
         self._bg_tasks: Set[asyncio.Task] = set()
         self._last_question_asked: str = ""
         self._scorecard_emitted: bool = False
-        # Batch 4: playback marks. turn_id -> last audio seq the browser finished playing,
-        # and for the current reply, the last seq of each clause.
-        self._played_seq: Dict[int, int] = {}
-        self._clause_end_seq: List[int] = []
+
+    @property
+    def is_ai_speaking(self) -> bool:
+        """True while a reply is being generated OR its audio is still playing in the browser."""
+        task = self._active_response_task
+        if task is not None and not task.done():
+            return True
+        return self._reply is not None and self._reply.is_playing(self._clock())
 
     def set_muted(self, muted: bool) -> None:
         self.muted = muted
         if muted and self.vad.is_speaking:
             self.vad.reset()
 
-    async def send_opening_greeting(self) -> None:
-        """Emit initial INTRO stage and speak the opening greeting when a Prep Sheet is active."""
-        if self.state_machine is None:
-            return
-        await self._emit(
-            StageChangedEvent(
-                stage=self.state_machine.stage.value,
-                topic=self.state_machine.current_topic,
-                question_index=0,
-                total_questions=len(self.state_machine.plan.core_questions),
-                reason="session_started",
-            ).model_dump()
-        )
+    async def start_opening_greeting(self) -> None:
+        """Emit the initial INTRO stage, then speak the greeting in the background.
+
+        It runs as a normal reply task (turn 0), so the caller can keep reading the mic
+        and the candidate can interrupt it.
+        """
+        if self.state_machine is not None:
+            await self._emit(
+                StageChangedEvent(
+                    stage=self.state_machine.stage.value,
+                    topic=self.state_machine.current_topic,
+                    question_index=0,
+                    total_questions=len(self.state_machine.plan.core_questions),
+                    reason="session_started",
+                ).model_dump()
+            )
         greeting = (
             self.llm.build_opening_greeting()
             if hasattr(self.llm, "build_opening_greeting")
             else "Welcome to your mock interview. Tell me a little about your recent work."
         )
-        self._last_question_asked = greeting
-        self.history.append({"role": "assistant", "content": greeting})
-        turn_id = 0
-        await self._emit(AITextDeltaEvent(turn_id=turn_id, text=greeting).model_dump())
+        await self._emit(AITextDeltaEvent(turn_id=0, text=greeting).model_dump())
+        self._active_response_task = asyncio.create_task(self._speak_greeting(greeting))
 
-        seq = 0
-        async for pcm in self.tts.stream_audio(greeting):
-            seq += 1
-            await self._emit(
-                AudioChunkEvent(
-                    turn_id=turn_id,
-                    seq=seq,
-                    sample_rate=self.tts.sample_rate,
-                    pcm_b64=base64.b64encode(pcm).decode("ascii"),
-                ).model_dump()
-            )
+    async def _speak_greeting(self, greeting: str) -> None:
+        reply = self._reply = ReplyPlayback(turn_id=0)
+        chunker = SentenceChunker()
+        try:
+            for clause in [*chunker.feed(greeting), *chunker.flush()]:
+                await self._speak_clause(reply, clause)
+        finally:
+            self._save_heard_text(reply)
 
     async def handle_audio_chunk(self, pcm_bytes: bytes) -> None:
         """Process one incoming 20ms 16kHz mono PCM mic slice."""
@@ -160,9 +166,7 @@ class VoiceSession:
         cleaned = text.strip()
         if not cleaned:
             return
-        if self.is_ai_speaking or (
-            self._active_response_task and not self._active_response_task.done()
-        ):
+        if self.is_ai_speaking:
             await self.cancel_active_response(reason="new_input")
 
         turn_id = self._next_turn_id()
@@ -173,17 +177,25 @@ class VoiceSession:
 
     async def cancel_active_response(self, reason: str = "barge_in") -> None:
         """Stop LLM + TTS immediately and tell the browser to clear queued audio (<150ms)."""
-        cancelled_turn_id = self.current_turn_id
-        self._cancelled_turn_ids.add(cancelled_turn_id)
         task = self._active_response_task
+        generating = task is not None and not task.done()
+        reply = self._reply
+        # Once generation is done, the turn to silence is the one still playing.
+        cancelled_turn_id = (
+            reply.turn_id if reply is not None and not generating else self.current_turn_id
+        )
+        self._cancelled_turn_ids.add(cancelled_turn_id)
+        if reply is not None and reply.turn_id == cancelled_turn_id and self.is_ai_speaking:
+            reply.interrupted = True
 
-        if task and not task.done():
+        if task is not None and generating:
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await task
 
         self._active_response_task = None
-        self.is_ai_speaking = False
+        if reply is not None and reply.interrupted:
+            self._save_heard_text(reply)  # trims a reply that was already saved in full
         await self._emit(AudioClearEvent(turn_id=cancelled_turn_id, reason=reason).model_dump())
 
     async def wait_idle(self, timeout: float = 5.0) -> None:
@@ -200,7 +212,8 @@ class VoiceSession:
 
     def handle_playback_mark(self, turn_id: int, seq: int) -> None:
         """The browser finished playing chunk `seq` of `turn_id` (used to trim history on barge-in)."""
-        self._played_seq[turn_id] = max(seq, self._played_seq.get(turn_id, -1))
+        if self._reply is not None and self._reply.turn_id == turn_id and not self._reply.interrupted:
+            self._reply.mark_played(seq, self._clock())
 
     async def _safe_emit(self, event: dict) -> None:
         """Background work must not die because the browser already went away."""
@@ -240,7 +253,6 @@ class VoiceSession:
             if not bg.done():
                 bg.cancel()
         self._bg_tasks.clear()
-        self.is_ai_speaking = False
         await self.stt.close()
 
     def _next_turn_id(self) -> int:
@@ -306,8 +318,6 @@ class VoiceSession:
 
     async def _start_ai_response(self, turn_id: int, user_text: str) -> None:
         self.history.append({"role": "user", "content": user_text})
-        self._active_spoken_clauses = []
-        self._clause_end_seq = []
 
         if self.state_machine is not None:
             answered_stage = self.state_machine.stage
@@ -351,47 +361,57 @@ class VoiceSession:
             self._run_ai_response(turn_id=turn_id)
         )
 
-    async def _run_ai_response(self, turn_id: int) -> None:
-        chunker = SentenceChunker(min_comma_words=8)
-        audio_seq = 0
-        first_token_recorded = False
-        self.is_ai_speaking = True
-
-        async def speak_clause(clause: str) -> None:
-            nonlocal audio_seq
+    async def _speak_clause(self, reply: ReplyPlayback, clause: str) -> None:
+        turn_id = reply.turn_id
+        if turn_id in self._cancelled_turn_ids:
+            return
+        clause_index = reply.start_clause(clause)
+        async for pcm in self.tts.stream_audio(clause):
             if turn_id in self._cancelled_turn_ids:
                 return
-            clause_index = len(self._active_spoken_clauses)
-            self._active_spoken_clauses.append(clause)
-            async for pcm in self.tts.stream_audio(clause):
-                if turn_id in self._cancelled_turn_ids:
-                    return
-                audio_seq += 1
-                metrics = self.latency.mark_tts_first_audio(turn_id)
-                if metrics is not None:
-                    await self._emit(
-                        MetricsTurnEvent(
-                            turn_id=metrics.turn_id,
-                            stt_ms=metrics.stt_ms,
-                            llm_ttft_ms=metrics.llm_ttft_ms,
-                            tts_ttfa_ms=metrics.tts_ttfa_ms,
-                            ttfa_ms=metrics.ttfa_ms,
-                        ).model_dump()
-                    )
+            metrics = self.latency.mark_tts_first_audio(turn_id)
+            if metrics is not None:
                 await self._emit(
-                    AudioChunkEvent(
-                        turn_id=turn_id,
-                        seq=audio_seq,
-                        sample_rate=self.tts.sample_rate,
-                        pcm_b64=base64.b64encode(pcm).decode("ascii"),
-                        clause=clause_index,
+                    MetricsTurnEvent(
+                        turn_id=metrics.turn_id,
+                        stt_ms=metrics.stt_ms,
+                        llm_ttft_ms=metrics.llm_ttft_ms,
+                        tts_ttfa_ms=metrics.tts_ttfa_ms,
+                        ttfa_ms=metrics.ttfa_ms,
                     ).model_dump()
                 )
-                if len(self._clause_end_seq) <= clause_index:
-                    self._clause_end_seq.append(audio_seq)
-                else:
-                    self._clause_end_seq[clause_index] = audio_seq
+            await self._emit(
+                AudioChunkEvent(
+                    turn_id=turn_id,
+                    seq=reply.next_seq(),
+                    sample_rate=self.tts.sample_rate,
+                    pcm_b64=base64.b64encode(pcm).decode("ascii"),
+                    clause=clause_index,
+                ).model_dump()
+            )
+            duration_s = len(pcm) / 2 / self.tts.sample_rate  # 16-bit mono
+            reply.add_chunk(clause_index, duration_s, self._clock())
 
+    def _save_heard_text(self, reply: ReplyPlayback) -> None:
+        """Keep history to what the candidate heard. Runs again if a saved reply is interrupted."""
+        text = reply.heard_text()
+        if text:
+            if reply.history_entry is None:
+                reply.history_entry = {"role": "assistant", "content": text}
+                self.history.append(reply.history_entry)
+            reply.history_entry["content"] = text
+            self._last_question_asked = text
+        elif reply.history_entry is not None:
+            self.history = [m for m in self.history if m is not reply.history_entry]
+            reply.history_entry = None
+            self._last_question_asked = reply.previous_question
+
+    async def _run_ai_response(self, turn_id: int) -> None:
+        chunker = SentenceChunker(min_comma_words=8)
+        first_token_recorded = False
+        reply = self._reply = ReplyPlayback(
+            turn_id=turn_id, previous_question=self._last_question_asked
+        )
         try:
             async for token in self.llm.stream_reply(self.history):
                 if turn_id in self._cancelled_turn_ids:
@@ -403,25 +423,9 @@ class VoiceSession:
                 await self._emit(AITextDeltaEvent(turn_id=turn_id, text=token).model_dump())
 
                 for clause in chunker.feed(token):
-                    await speak_clause(clause)
+                    await self._speak_clause(reply, clause)
 
             for tail in chunker.flush():
-                await speak_clause(tail)
-        except asyncio.CancelledError:
-            raise
+                await self._speak_clause(reply, tail)
         finally:
-            # Record ONLY what the candidate could have heard before any interruption.
-            # With playback marks from the browser that is the fully played clauses;
-            # without them (bots, old clients) it is what was handed to the speaker.
-            clauses = self._active_spoken_clauses
-            if turn_id in self._cancelled_turn_ids and turn_id in self._played_seq:
-                played = self._played_seq[turn_id]
-                ends = self._clause_end_seq
-                clauses = [c for i, c in enumerate(clauses) if i < len(ends) and ends[i] <= played]
-            spoken_text = " ".join(clauses).strip()
-            if spoken_text:
-                self._last_question_asked = spoken_text
-                self.history.append({"role": "assistant", "content": spoken_text})
-            self._active_spoken_clauses = []
-            if self.current_turn_id == turn_id:
-                self.is_ai_speaking = False
+            self._save_heard_text(reply)
