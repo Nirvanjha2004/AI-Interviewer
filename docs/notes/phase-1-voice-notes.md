@@ -1,0 +1,65 @@
+# Phase 1 voice loop: discussion notes
+
+Short notes of what we discussed and decided. Details, tests and status of each fix: [phase-1-voice-followups.md](../improvements/phase-1-voice-followups.md).
+
+## The flow in one line
+
+Mic → VAD (is someone talking?) → STT (words) → LLM (reply) → TTS (voice) → browser speaker.
+
+## Two separate connections
+
+| Connection | Between | Lives for |
+|---|---|---|
+| User WebSocket | Browser and our backend | The whole call |
+| Deepgram WebSocket | Our backend and Deepgram | Opens when the user first speaks |
+
+The browser never talks to Deepgram.
+
+## What we learned
+
+- **"Sent" is not "played".** TTS makes audio faster than real time, so the AI counts as speaking until the browser finishes playing.
+- **VAD needs 200ms to be sure.** That audio is kept in a small buffer (pre-roll), so the first word is not lost.
+- **Loudness is not speech.** A fan and a voice can be equally loud. Words are better proof.
+- **The wait a user feels** is TTFA plus the 600ms of silence that ends their turn.
+
+## Compared with Bolna (source read, not run)
+
+- Same ideas as ours: tracking playback, and measuring the wait from when the user stopped talking.
+- Bolna streams the mic to STT all the time and decides interruptions from words.
+- We took the word rule and added a pause first, so the user does not wait for the words.
+
+## Decisions
+
+| Decision | Why |
+|---|---|
+| Voice pauses the AI, words stop it | "yeah" and noise should not cut the AI off |
+| Pause for up to 1000ms | Deepgram sends interim words about once a second |
+| No Silero VAD for now | It adds a dependency; try words and an adaptive threshold first |
+| Mock STT keeps the loudness rule | It invents words for any sound |
+
+## Problem: Deepgram closes when it hears nothing
+
+Deepgram closes its connection after about 10 seconds without audio or a `KeepAlive` message.
+
+1. We send it audio only while the user speaks.
+2. The AI talks, or the user thinks, for more than about 10 seconds. Deepgram gets nothing and closes.
+3. The user speaks. Our backend writes to the closed connection and gets an error.
+4. Nothing handles that error, so the **user WebSocket closes too** and the call drops.
+
+It is the gap since the last audio that counts, not only the length of the AI's answer.
+
+**Reproduced** with a fake Deepgram server that closes after 1 second of silence. Not tested with the real service.
+
+**Fix, in two parts:**
+
+1. Send `{"type": "KeepAlive"}` as a text message every 3-5 seconds while idle.
+2. If the connection still drops, reconnect and send the audio again, so the user's call survives.
+
+Sending mic audio all the time would also keep it open, but silence is then billed as audio. It is still an option for the noise problem.
+
+## Open
+
+- [ ] Deepgram idle disconnect (item 6)
+- [ ] Rest of the noise problem (item 3)
+- [ ] Hindi/Hinglish words such as "haan" and "ruko" in the interruption word list
+- [ ] One real call with a mic and live providers, with headphones and with speakers

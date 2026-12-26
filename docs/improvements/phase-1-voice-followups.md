@@ -11,7 +11,7 @@ Ordered by priority. For fixed items, "What the user sees" and "Why it happens" 
 | 3 | Any loud sound counts as speech | White noise triggered `SPEECH_START` | Partly fixed by item 4 |
 | 4 | "yeah" / "hmm" stops the AI | A "yeah" utterance during a reply triggered `audio.clear` | Fixed (live STT only) |
 | 5 | TTFA leaves out the end-of-turn wait | TTFA reported 0.44ms, although 600ms of silence had to pass first | Fixed |
-| 6 | Live STT may disconnect during a long AI reply | Not reproduced: found by reading the code and the Deepgram docs | Open |
+| 6 | Live STT disconnects after about 10s without speech | With a fake Deepgram that closes when idle, the next speech closed the user's call too | Open |
 
 ## How we fix these: test-driven development
 
@@ -80,7 +80,7 @@ Rules for voice tests: use a fake clock instead of real sleeps where possible, s
 
 **Fix (revised after reading [Bolna](https://github.com/bolna-ai/bolna)'s source, commit `5c6dfbc`):** Bolna's main pipeline has no local voice model. It streams the mic to STT continuously and lets words decide. Two steps, neither needing a new dependency:
 
-1. With live STT, send mic audio continuously instead of only after the VAD fires. This also fixes item 6. **Cost:** silence is billed as audio too.
+1. With live STT, send mic audio continuously instead of only after the VAD fires. **Cost:** silence is billed as audio too.
 2. Make the loudness threshold adapt to the background noise of the room.
 
 Silero VAD stays a later option if real calls still show problems. It would add `onnxruntime` and a model file.
@@ -136,13 +136,13 @@ Example: 600ms wait + 480ms TTFA = about 1080ms of silence, plus network.
 
 **Known limit:** network and browser playback delay are still not counted.
 
-## 6. Live STT may disconnect during a long AI reply
+## 6. Live STT disconnects after about 10s without speech
 
-**What the user would see:** after a long AI reply, the call drops when they start to speak.
+**What the user sees:** after a long AI reply or a long think, the call drops when they start to speak.
 
-**Why it would happen:** we send audio to Deepgram only while the candidate speaks. [Deepgram closes a connection](https://developers.deepgram.com/docs/audio-keep-alive) that gets no audio or `KeepAlive` message for about 10 seconds. `DeepgramStreamingSTT` sends no `KeepAlive`, and does not reconnect when a send fails.
+**Why it happens:** we send audio to Deepgram only while the candidate speaks. [Deepgram closes a connection](https://developers.deepgram.com/docs/audio-keep-alive) that gets no audio or `KeepAlive` message for about 10 seconds. `DeepgramStreamingSTT` sends no `KeepAlive`, and does not reconnect when a send fails. The error is not handled in `main.py` either, so the browser's WebSocket closes as well.
 
-**Fix:** continuous audio (item 3, step 1) keeps the connection alive, except while muted. Also send `KeepAlive` when idle, and reconnect if a send fails.
+**Fix:** send `KeepAlive` every 3-5 seconds while idle, and reconnect if a send fails. This does not need continuous audio (item 3, step 1), so it adds no cost for silence.
 
 **TDD plan:** use a local fake Deepgram server. **Red:** an idle connection receives `KeepAlive`; a closed connection is reopened and the audio is not lost.
 
