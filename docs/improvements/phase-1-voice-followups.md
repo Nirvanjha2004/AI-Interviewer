@@ -1,6 +1,6 @@
 # Phase 1 Voice Loop: known gaps, why they happen, and proposed fixes
 
-**Status:** Items 1, 2 and 5 fixed with TDD (Dec 2026) · items 3 and 4 open · **Found in:** Phase 1 review, Dec 2026 · Related: [Phase 1 plan, section 6](../phases/phase-1-voice-loop/plan.md)
+**Status:** Items 1, 2, 4 and 5 fixed with TDD (Dec 2026) · item 3 partly fixed · item 6 open · **Found in:** Phase 1 review, Dec 2026 · Related: [Phase 1 plan, section 6](../phases/phase-1-voice-loop/plan.md)
 
 Ordered by priority. For fixed items, "What the user sees" and "Why it happens" describe the behaviour **before** the fix. The main case of each item was reproduced with a throwaway script driving `VoiceSession` / `VoiceActivityDetector` with mock providers and synthetic audio. The greeting part of item 1 comes from reading the code. Nothing here was tested with a real mic or cloud STT/TTS.
 
@@ -8,9 +8,10 @@ Ordered by priority. For fixed items, "What the user sees" and "Why it happens" 
 |---|---|---|---|
 | 1 | Barge-in is missed while the browser is still playing | 2.72s of audio sent in 4ms; interrupting right after produced no `audio.clear` | Fixed |
 | 2 | Start of each utterance never reaches STT | Of the first 10 voiced chunks, STT received 1 | Fixed |
-| 3 | Any loud sound counts as speech | White noise triggered `SPEECH_START` | Open |
-| 4 | "yeah" / "hmm" stops the AI | A "yeah" utterance during a reply triggered `audio.clear` | Open |
+| 3 | Any loud sound counts as speech | White noise triggered `SPEECH_START` | Partly fixed by item 4 |
+| 4 | "yeah" / "hmm" stops the AI | A "yeah" utterance during a reply triggered `audio.clear` | Fixed (live STT only) |
 | 5 | TTFA leaves out the end-of-turn wait | TTFA reported 0.44ms, although 600ms of silence had to pass first | Fixed |
+| 6 | Live STT may disconnect during a long AI reply | Not reproduced: found by reading the code and the Deepgram docs | Open |
 
 ## How we fix these: test-driven development
 
@@ -73,15 +74,21 @@ Rules for voice tests: use a fake clock instead of real sleeps where possible, s
 
 **Why it happens:** the plan specified Silero VAD, but `vad.py` only compares loudness (RMS) with a fixed threshold of 0.02. Loudness says how strong a sound is, not whether it is a voice. The threshold also does not adapt to the mic or room. Browser noise suppression helps, but is not a guarantee.
 
-**Fix:** put Silero VAD behind the current `process_chunk` interface and keep RMS as the offline fallback. Silero uses a different frame size (512 samples at 16kHz, to be confirmed for the chosen version), so the 320-sample chunks need re-buffering.
+**What item 4 already fixed:** with live STT, noise over the AI only pauses it for up to a second, because noise produces no words.
+
+**Still open:** noise can still keep a turn from ending, and a quiet speaker can still be missed.
+
+**Fix (revised after reading [Bolna](https://github.com/bolna-ai/bolna)'s source, commit `5c6dfbc`):** Bolna's main pipeline has no local voice model. It streams the mic to STT continuously and lets words decide. Two steps, neither needing a new dependency:
+
+1. With live STT, send mic audio continuously instead of only after the VAD fires. This also fixes item 6. **Cost:** silence is billed as audio too.
+2. Make the loudness threshold adapt to the background noise of the room.
+
+Silero VAD stays a later option if real calls still show problems. It would add `onnxruntime` and a model file.
 
 **TDD plan:**
 
-- **Red:** add short recorded clips (speech, fan, keyboard) as fixtures. Speech gives `SPEECH_START`; fan and keyboard give nothing; speech over a fan still reaches `SPEECH_END`; 320-sample input is re-buffered without losing samples; a missing model falls back to RMS.
-- **Green:** move the "is this voice?" decision behind a small detector interface with RMS and Silero versions. Leave the timing logic in `VoiceActivityDetector` unchanged.
-- **Regression:** the existing `test_vad.py` must pass unchanged with the RMS version. Synthetic tones are not voices, so Silero needs the recorded clips.
-
-**Decision needed first:** this adds `onnxruntime` and a model file to the install and the Docker image.
+- **Red:** quiet audio reaches a live STT before the VAD fires, and the mock STT still gets none; speech over a steady fan still reaches `SPEECH_END`; a quiet speaker in a quiet room gives `SPEECH_START`.
+- **Regression:** the existing `test_vad.py` must pass unchanged.
 
 ## 4. "yeah" / "hmm" stops the AI
 
@@ -89,17 +96,28 @@ Rules for voice tests: use a fake clock instead of real sleeps where possible, s
 
 **Why it happens:** the interrupt decision is made from sound duration alone (200ms). No words are checked, so "yeah" and "wait, stop" look the same.
 
-**Fix:** use two steps. On voice, pause or lower the AI audio. Then check the partial transcript: resume for a backchannel ("yeah", "okay", "hmm"), cancel for a stop phrase ("wait", "actually") or 2-3 other words. If no transcript arrives in a short window, cancel.
+**Fix:** voice pauses the AI, words decide what happens next. Bolna also decides from words, but its AI keeps talking until they arrive. Pausing first hides that delay.
 
-**Trade-off:** waiting for words adds delay, which is why the audio should pause first. This needs a new pause/resume message in the protocol, and depends on item 1.
+| Heard over the AI | Result |
+|---|---|
+| "yeah", "got it", "mm-hmm", one other word | Pause, then resume. Not saved as an answer |
+| Noise, no words | Pause, then resume |
+| A stop word ("wait", "actually", "no") | Stop |
+| Two or more words that are not nods | Stop |
+| Any word in the last second of the reply, or before the AI is audible | Stop: it is an answer, not a nod |
 
-**TDD plan:**
+**TDD (done):** `backend/tests/test_word_barge_in.py`, `frontend/src/lib/__tests__/playerPause.test.ts`
 
-- **Red, pure logic:** a classifier table: "yeah", "okay", "uh-huh" are backchannels; "wait", "stop", "actually" cancel; three other words cancel; empty text is undecided.
-- **Red, session:** voice during a reply sends `audio.pause`; "yeah" then sends `audio.resume` and starts no new turn; "wait" sends `audio.clear`; no transcript within the window (fake clock) sends `audio.clear`.
-- **Red, frontend:** the player pauses, resumes without losing chunks, and clears while paused.
-- **Green:** the classifier, then the protocol messages, then session and player. The playback clock in `ReplyPlayback` must stop while paused.
-- **Watch:** "yeah" can also be a real answer when the AI has just asked a yes/no question. Only treat it as a backchannel while audio is still playing.
+- **Red:** the word table above; pause and resume; noise; words that arrive late or only in the final transcript; muting or typing while paused; the playback clock stands still while paused; the player loses no chunks.
+- **Green:** `backend/app/voice/interruption.py` classifies the words. New `audio.pause` / `audio.resume` messages. `VoiceSession` resumes after `INTERRUPT_DECISION_MS` (1000ms) without words, and later words can still stop the AI.
+
+**Why 1000ms:** [Deepgram's docs](https://developers.deepgram.com/docs/interim-results) say interim results arrive about once a second. A shorter pause would often end before the words arrive. Tune it with real calls.
+
+**Known limits:**
+
+- Mock STT invents words for any sound, so mock mode keeps the old rule (loudness only). The eval suite uses mock STT, so it does not cover this.
+- The word lists are English only.
+- If the AI's own voice leaks from the speakers into the mic, STT hears real words and can stop the AI.
 
 ## 5. TTFA leaves out the end-of-turn wait
 
@@ -118,10 +136,20 @@ Example: 600ms wait + 480ms TTFA = about 1080ms of silence, plus network.
 
 **Known limit:** network and browser playback delay are still not counted.
 
+## 6. Live STT may disconnect during a long AI reply
+
+**What the user would see:** after a long AI reply, the call drops when they start to speak.
+
+**Why it would happen:** we send audio to Deepgram only while the candidate speaks. [Deepgram closes a connection](https://developers.deepgram.com/docs/audio-keep-alive) that gets no audio or `KeepAlive` message for about 10 seconds. `DeepgramStreamingSTT` sends no `KeepAlive`, and does not reconnect when a send fails.
+
+**Fix:** continuous audio (item 3, step 1) keeps the connection alive, except while muted. Also send `KeepAlive` when idle, and reconnect if a send fails.
+
+**TDD plan:** use a local fake Deepgram server. **Red:** an idle connection receives `KeepAlive`; a closed connection is reopened and the audio is not lost.
+
 ## What is left
 
-1. **Item 3**, once the extra dependency is agreed.
-2. **Item 4**, which builds on item 1 and works better after item 3.
+1. **Item 6**, because it can end a live call.
+2. **Item 3**, the two steps above.
 
 ## Before calling this verified
 
