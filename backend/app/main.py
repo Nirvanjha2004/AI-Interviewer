@@ -447,6 +447,7 @@ def create_app(cfg: Settings = settings) -> FastAPI:
             state_machine=state_machine,
             scorer=scorer,
             on_wrap_up=ingest_memory if plan is not None and plan.user_id else None,
+            interrupt_decision_ms=cfg.interrupt_decision_ms,
         )
 
         await emit(

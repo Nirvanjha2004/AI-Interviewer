@@ -22,6 +22,7 @@ class ReplyPlayback:
     _sent_s: List[float] = field(default_factory=lambda: [0.0])  # seconds sent up to each seq
     _played_seq: Optional[int] = None
     _ends_at: float = 0.0
+    _paused_at: Optional[float] = None
 
     def start_clause(self, text: str) -> int:
         self.clauses.append(text)
@@ -33,17 +34,42 @@ class ReplyPlayback:
     def add_chunk(self, clause: int, duration_s: float, now: float) -> None:
         self._clause_end_seq[clause] = self.next_seq()
         self._sent_s.append(self._sent_s[-1] + duration_s)
-        self._ends_at = max(now, self._ends_at) + duration_s
+        self._ends_at = max(self._play_time(now), self._ends_at) + duration_s
 
     def mark_played(self, seq: int, now: float) -> None:
         """The browser finished playing chunk `seq`: only what was sent after it is left."""
         if seq < 0:
             return
         self._played_seq = max(min(seq, len(self._sent_s) - 1), self._played_seq or 0)
-        self._ends_at = now + self._sent_s[-1] - self._sent_s[self._played_seq]
+        self._ends_at = self._play_time(now) + self._sent_s[-1] - self._sent_s[self._played_seq]
 
     def is_playing(self, now: float) -> bool:
-        return not self.interrupted and now < self._ends_at
+        return not self.interrupted and self.remaining(now) > 0
+
+    def remaining(self, now: float) -> float:
+        """Seconds of sent audio that are still to be played."""
+        return max(0.0, self._ends_at - self._play_time(now))
+
+    @property
+    def has_audio(self) -> bool:
+        return len(self._sent_s) > 1
+
+    @property
+    def is_paused(self) -> bool:
+        return self._paused_at is not None
+
+    def pause(self, now: float) -> None:
+        if self._paused_at is None:
+            self._paused_at = now
+
+    def resume(self, now: float) -> None:
+        if self._paused_at is not None:
+            self._ends_at += now - self._paused_at
+            self._paused_at = None
+
+    def _play_time(self, now: float) -> float:
+        """The playback clock: it stands still while paused."""
+        return now if self._paused_at is None else self._paused_at
 
     def heard_text(self) -> str:
         """Everything sent, or after an interruption only the clauses that were fully played.

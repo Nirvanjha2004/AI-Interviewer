@@ -192,6 +192,15 @@ export default function App() {
         }
         break;
 
+      case "audio.pause":
+        playerRef.current?.pauseTurn(ev.turn_id);
+        break;
+
+      case "audio.resume":
+        playerRef.current?.resumeTurn(ev.turn_id);
+        markSpeaking();
+        break;
+
       case "metrics.turn":
         setMetrics({
           turnId: ev.turn_id,

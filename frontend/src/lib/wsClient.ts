@@ -20,6 +20,8 @@ export type ServerEvent =
       pcm_b64: string;
     }
   | { type: "audio.clear"; turn_id: number; reason: string }
+  | { type: "audio.pause"; turn_id: number }
+  | { type: "audio.resume"; turn_id: number }
   | {
       type: "metrics.turn";
       turn_id: number;

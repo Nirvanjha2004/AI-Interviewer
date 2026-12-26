@@ -89,6 +89,20 @@ class AudioClearEvent(BaseModel):
     reason: str = "barge_in"
 
 
+class AudioPauseEvent(BaseModel):
+    """Someone made a sound over the AI: hold its audio while we find out if it is an interruption."""
+
+    type: Literal["audio.pause"] = "audio.pause"
+    turn_id: int
+
+
+class AudioResumeEvent(BaseModel):
+    """It was only a nod or noise: carry on from where the audio was paused."""
+
+    type: Literal["audio.resume"] = "audio.resume"
+    turn_id: int
+
+
 class MetricsTurnEvent(BaseModel):
     """Per-turn speed stopwatch report (TTFA = Time To First Audio)."""
 
@@ -149,6 +163,8 @@ ServerEvent = Union[
     AITextDeltaEvent,
     AudioChunkEvent,
     AudioClearEvent,
+    AudioPauseEvent,
+    AudioResumeEvent,
     MetricsTurnEvent,
     StageChangedEvent,
     ScorerTurnEvaluatedEvent,

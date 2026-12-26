@@ -11,6 +11,9 @@ import websockets
 class StreamingSTT(ABC):
     """Plug-in interface for 'The Ears' (Streaming Speech-to-Text)."""
 
+    # True if words only appear when someone really spoke, so they can decide a barge-in.
+    hears_real_words: bool = False
+
     @abstractmethod
     def start_turn(self) -> None:
         """Reset turn buffer when the candidate begins a new utterance."""
@@ -77,6 +80,8 @@ class MockStreamingSTT(StreamingSTT):
 
 class DeepgramStreamingSTT(StreamingSTT):
     """Live cloud Streaming STT using Deepgram Nova-2 over WebSocket (16kHz linear16 PCM)."""
+
+    hears_real_words = True
 
     def __init__(self, api_key: str, sample_rate: int = 16000, model: str = "nova-2") -> None:
         self._api_key = api_key

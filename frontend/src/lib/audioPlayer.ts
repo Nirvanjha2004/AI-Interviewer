@@ -71,6 +71,7 @@ export type PlayedListener = (turnId: number, seq: number) => void;
 export class StreamingAudioPlayer {
   private ctx: AudioContext | null = null;
   private nextPlayTime = 0;
+  private pausedTurn: number | null = null;
   private activeSources: AudioBufferSourceNode[] = [];
   private readonly turnQueue: PcmTurnQueue;
   private readonly stopped = new WeakSet<AudioBufferSourceNode>();
@@ -84,7 +85,9 @@ export class StreamingAudioPlayer {
     if (!this.ctx) {
       this.ctx = new AudioContext();
     }
-    if (this.ctx.state === "suspended") {
+    if (this.pausedTurn !== null) {
+      void this.ctx.suspend();
+    } else if (this.ctx.state === "suspended") {
       void this.ctx.resume();
     }
     return this.ctx;
@@ -125,6 +128,20 @@ export class StreamingAudioPlayer {
 
   clearTurn(turnId: number): void {
     this.turnQueue.clearTurn(turnId);
+    this.resumeTurn(turnId);
+  }
+
+  /** Hold the audio without losing any of it: the server is deciding if this is an interruption. */
+  pauseTurn(turnId: number): void {
+    if (!this.turnQueue.shouldAcceptChunk(turnId)) return;
+    this.pausedTurn = turnId;
+    void this.ctx?.suspend();
+  }
+
+  resumeTurn(turnId: number): void {
+    if (this.pausedTurn !== turnId) return;
+    this.pausedTurn = null;
+    void this.ctx?.resume();
   }
 
   stopAllScheduled(): void {

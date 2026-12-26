@@ -9,6 +9,7 @@ import uuid
 from collections import deque
 from typing import TYPE_CHECKING, Awaitable, Callable, Deque, Dict, List, Optional, Set
 
+from app.voice.interruption import is_interruption
 from app.voice.latency_tracker import LatencyTracker
 from app.voice.llm_base import SentenceChunker, StreamingLLM
 from app.voice.playback import ReplyPlayback
@@ -16,6 +17,8 @@ from app.voice.protocol import (
     AITextDeltaEvent,
     AudioChunkEvent,
     AudioClearEvent,
+    AudioPauseEvent,
+    AudioResumeEvent,
     InterviewScorecardEvent,
     MemoryUpdatedEvent,
     MetricsTurnEvent,
@@ -42,6 +45,8 @@ WrapUpHook = Callable[["FinalScorecard", List[str]], Awaitable[List[dict]]]
 
 # Audio kept from just before the voice got loud enough to count (quiet word onsets).
 PREROLL_ONSET_CHUNKS = 5
+# Speech over the last bit of a reply is an early answer ("Yes."), not a nod.
+EARLY_ANSWER_S = 1.0
 
 
 class VoiceSession:
@@ -62,6 +67,7 @@ class VoiceSession:
         scorer: Optional[ScorerAgent] = None,
         on_wrap_up: Optional[WrapUpHook] = None,
         clock: Callable[[], float] = time.monotonic,
+        interrupt_decision_ms: int = 1000,
     ) -> None:
         self.session_id = session_id or str(uuid.uuid4())
         self._emit = emit
@@ -88,6 +94,11 @@ class VoiceSession:
         self._preroll: Deque[bytes] = deque(
             maxlen=vad.min_speech_chunks - 1 + PREROLL_ONSET_CHUNKS
         )
+        # Voice was heard over the AI, but no words have proven a real interruption yet.
+        self._undecided: bool = False
+        self._any_word_interrupts: bool = False
+        self._interrupt_decision_s = interrupt_decision_ms / 1000
+        self._resume_timer: Optional[asyncio.Task] = None
         self._listening_turn_id: int = 0
         self._bg_tasks: Set[asyncio.Task] = set()
         self._last_question_asked: str = ""
@@ -106,6 +117,7 @@ class VoiceSession:
         if muted:
             self.vad.reset()
             self._preroll.clear()
+            self._undecided = False  # if the reply is paused, the timer resumes it
 
     async def start_opening_greeting(self) -> None:
         """Emit the initial INTRO stage, then speak the greeting in the background.
@@ -129,10 +141,12 @@ class VoiceSession:
             else "Welcome to your mock interview. Tell me a little about your recent work."
         )
         await self._emit(AITextDeltaEvent(turn_id=0, text=greeting).model_dump())
-        self._active_response_task = asyncio.create_task(self._speak_greeting(greeting))
+        self._reply = ReplyPlayback(turn_id=0)
+        self._active_response_task = asyncio.create_task(
+            self._speak_greeting(self._reply, greeting)
+        )
 
-    async def _speak_greeting(self, greeting: str) -> None:
-        reply = self._reply = ReplyPlayback(turn_id=0)
+    async def _speak_greeting(self, reply: ReplyPlayback, greeting: str) -> None:
         chunker = SentenceChunker()
         try:
             for clause in [*chunker.feed(greeting), *chunker.flush()]:
@@ -148,7 +162,10 @@ class VoiceSession:
         events = self.vad.process_chunk(pcm_bytes, ai_is_speaking=self.is_ai_speaking)
 
         if VADEventType.BARGE_IN in events:
-            await self.cancel_active_response(reason="barge_in")
+            if self.stt.hears_real_words:
+                await self._pause_until_decided()
+            else:
+                await self.cancel_active_response(reason="barge_in")
 
         if VADEventType.SPEECH_START in events:
             self._listening_turn_id = self.current_turn_id + 1
@@ -167,15 +184,24 @@ class VoiceSession:
                 await self._emit(
                     STTPartialEvent(turn_id=self._listening_turn_id, text=partial).model_dump()
                 )
+                if self._undecided and self._takes_the_floor(partial):
+                    await self._confirm_interruption()
 
         if VADEventType.SPEECH_END in events:
             await self._emit(VADStatusEvent(speaking=False).model_dump())
-            turn_id = self._next_turn_id()
+            turn_id = self.current_turn_id + 1
             self.latency.mark_user_speech_ended(
                 turn_id, silence_ms=self.vad.end_of_turn_silence_ms
             )
             final_text = (await self.stt.finalize()).strip()
             self.latency.mark_stt_final(turn_id)
+            if self._undecided:
+                if not self._takes_the_floor(final_text):
+                    self._undecided = False
+                    await self._resume_reply()
+                    return
+                await self._confirm_interruption()
+            self._next_turn_id()
             if final_text:
                 await self._emit(STTFinalEvent(turn_id=turn_id, text=final_text).model_dump())
                 await self._start_ai_response(turn_id, final_text)
@@ -194,8 +220,57 @@ class VoiceSession:
         await self._emit(STTFinalEvent(turn_id=turn_id, text=cleaned).model_dump())
         await self._start_ai_response(turn_id, cleaned)
 
+    def _takes_the_floor(self, text: str) -> bool:
+        """Is this a turn of its own, rather than a nod while the AI talks?"""
+        if not text.strip():
+            return False
+        return self._any_word_interrupts or not self.is_ai_speaking or is_interruption(text)
+
+    async def _pause_until_decided(self) -> None:
+        """Go quiet at once, but keep the reply: only words turn this into an interruption."""
+        reply = self._reply
+        if reply is None:
+            return
+        now = self._clock()
+        task = self._active_response_task
+        generating = task is not None and not task.done()
+        # People nod along to speech, not to silence or to a question that is almost over.
+        self._any_word_interrupts = not reply.has_audio or (
+            not generating and reply.remaining(now) < EARLY_ANSWER_S
+        )
+        self._undecided = True
+        reply.pause(now)
+        await self._emit(AudioPauseEvent(turn_id=reply.turn_id).model_dump())
+        self._stop_resume_timer()
+        self._resume_timer = asyncio.create_task(self._resume_after_timeout())
+
+    async def _resume_after_timeout(self) -> None:
+        """No words so far: carry on talking. Words that arrive later can still interrupt."""
+        await asyncio.sleep(self._interrupt_decision_s)
+        self._resume_timer = None
+        await self._resume_reply()
+
+    async def _resume_reply(self) -> None:
+        self._stop_resume_timer()
+        reply = self._reply
+        if reply is not None and reply.is_paused and not reply.interrupted:
+            reply.resume(self._clock())
+            await self._safe_emit(AudioResumeEvent(turn_id=reply.turn_id).model_dump())
+
+    async def _confirm_interruption(self) -> None:
+        self._undecided = False
+        if self.is_ai_speaking:
+            await self.cancel_active_response(reason="barge_in")
+
+    def _stop_resume_timer(self) -> None:
+        if self._resume_timer is not None:
+            self._resume_timer.cancel()
+            self._resume_timer = None
+
     async def cancel_active_response(self, reason: str = "barge_in") -> None:
         """Stop LLM + TTS immediately and tell the browser to clear queued audio (<150ms)."""
+        self._undecided = False
+        self._stop_resume_timer()
         task = self._active_response_task
         generating = task is not None and not task.done()
         reply = self._reply
@@ -258,6 +333,7 @@ class VoiceSession:
             logging.getLogger(__name__).exception("Partial-session memory ingestion failed")
 
     async def close(self, drain_timeout: float = 10.0) -> None:
+        self._stop_resume_timer()
         task = self._active_response_task
         if task and not task.done():
             task.cancel()
@@ -376,9 +452,9 @@ class VoiceSession:
                 on_call_logged=_emit_telemetry,
             )
 
-        self._active_response_task = asyncio.create_task(
-            self._run_ai_response(turn_id=turn_id)
-        )
+        # Tracked from here on, so voice heard before the task starts finds the right turn.
+        self._reply = ReplyPlayback(turn_id=turn_id, previous_question=self._last_question_asked)
+        self._active_response_task = asyncio.create_task(self._run_ai_response(self._reply))
 
     async def _speak_clause(self, reply: ReplyPlayback, clause: str) -> None:
         turn_id = reply.turn_id
@@ -426,12 +502,10 @@ class VoiceSession:
             reply.history_entry = None
             self._last_question_asked = reply.previous_question
 
-    async def _run_ai_response(self, turn_id: int) -> None:
+    async def _run_ai_response(self, reply: ReplyPlayback) -> None:
+        turn_id = reply.turn_id
         chunker = SentenceChunker(min_comma_words=8)
         first_token_recorded = False
-        reply = self._reply = ReplyPlayback(
-            turn_id=turn_id, previous_question=self._last_question_asked
-        )
         try:
             async for token in self.llm.stream_reply(self.history):
                 if turn_id in self._cancelled_turn_ids:
