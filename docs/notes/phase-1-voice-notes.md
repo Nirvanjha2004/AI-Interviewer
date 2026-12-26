@@ -15,6 +15,15 @@ Mic → VAD (is someone talking?) → STT (words) → LLM (reply) → TTS (voice
 
 The browser never talks to Deepgram.
 
+## Why Deepgram?
+
+- It is the "ears": it turns the user's voice into text, because the LLM works on text.
+- We need **streaming** STT: words must arrive while the user is still speaking, for low delay, live captions and word-based interruptions.
+- The architecture doc picked it, but the reason was never written down and we have not benchmarked alternatives.
+- It is optional. The default is mock STT, and Deepgram is used only with `STT_PROVIDER=deepgram` and an API key. It can also be used for TTS.
+- It is replaceable: another provider only needs a new `StreamingSTT` class in `backend/app/voice/stt_base.py`.
+- Trade-offs: it costs money, needs internet, and sends the user's voice to another company.
+
 ## What we learned
 
 - **"Sent" is not "played".** TTS makes audio faster than real time, so the AI counts as speaking until the browser finishes playing.
