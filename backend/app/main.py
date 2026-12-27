@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import logging
 from contextlib import asynccontextmanager
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Sequence
 
 import re
 
@@ -88,9 +88,11 @@ def _extract_mock_reply(messages: List[Dict[str, str]]) -> str:
     return "Good point. Can you walk me through the trade-offs you measured in production?"
 
 
-def build_stt(cfg: Settings) -> StreamingSTT:
+def build_stt(cfg: Settings, key_terms: Sequence[str] = ()) -> StreamingSTT:
     if cfg.stt_provider == "deepgram" and cfg.deepgram_api_key:
-        return DeepgramStreamingSTT(api_key=cfg.deepgram_api_key, sample_rate=cfg.sample_rate)
+        return DeepgramStreamingSTT(
+            api_key=cfg.deepgram_api_key, sample_rate=cfg.sample_rate, key_terms=key_terms
+        )
     return MockStreamingSTT()
 
 
@@ -441,7 +443,7 @@ def create_app(cfg: Settings = settings) -> FastAPI:
         session = VoiceSession(
             emit=emit,
             vad=vad,
-            stt=build_stt(cfg),
+            stt=build_stt(cfg, key_terms=plan.key_terms if plan is not None else ()),
             llm=llm,
             tts=build_tts(cfg),
             state_machine=state_machine,

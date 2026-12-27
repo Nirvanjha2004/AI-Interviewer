@@ -5,6 +5,7 @@ import uuid
 from typing import List
 
 from app.agents.schemas import CoreQuestion, InterviewPlan
+from app.voice.key_terms import find_key_terms
 
 # Common engineering skills we can spot instantly without any external LLM call
 KNOWN_SKILLS = [
@@ -163,4 +164,5 @@ def build_interview_plan(
         core_questions=core_questions[:4],
         resume_excerpt=resume_text[:1200],
         jd_excerpt=jd_text[:1200],
+        key_terms=find_key_terms(jd_text, resume_text),
     )

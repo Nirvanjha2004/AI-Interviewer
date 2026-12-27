@@ -72,7 +72,7 @@ Sending mic audio all the time would also keep it open, but silence is then bill
 
 - Working: nods, "wait", 18 seconds of silence, and a dropped line.
 - The test found a bug the fake server hid: the last words of answers were cut, because we asked for the final text too early. Fixed: 32 of 32 runs were complete.
-- "Redis" is often misheard. nova-3 with key terms did best in a small test.
+- "Redis" was often misheard. Fixed with key terms, see below.
 - The first sound of a reply takes about a second. This is slower than our target.
 - The API key is only in `backend/.env`, which git ignores. Tests are pinned to mock providers, so they never spend money.
 
@@ -104,3 +104,14 @@ There was a second mistake: we waited only 80ms for the answer, so sometimes eve
 - [ ] Rest of the noise problem (item 3)
 - [ ] Hindi/Hinglish words such as "haan" and "ruko" in the interruption word list
 - [ ] One real call with a mic and live providers, with headphones and with speakers
+
+## Key terms: helping Deepgram hear "Redis"
+
+- Before the interview we give Deepgram a list of words to expect, taken from the resume and job description.
+- Live test: technical words right went from 34 to 41 of 48. "Redis" went from 1 to 4 of 4.
+- The model change alone (nova-2 to nova-3) did not help. The list did.
+- A shorter list worked slightly better than a list of 50.
+- Only words from our own list of technical terms are sent, so no personal details from the resume.
+- Cost: about $0.183 for 30 minutes of audio, instead of $0.175. nova-3 is on a promotional price.
+
+**New problem found:** sometimes Deepgram's results stop for about 5 seconds. We wait only 2, so half the answer is lost. Not fixed yet (item 10 in the follow-ups).

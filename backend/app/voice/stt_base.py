@@ -7,7 +7,8 @@ import logging
 import time
 from abc import ABC, abstractmethod
 from collections import deque
-from typing import Deque, List, Optional, Tuple
+from typing import Deque, List, Optional, Sequence, Tuple
+from urllib.parse import quote
 
 import websockets
 
@@ -87,7 +88,9 @@ class MockStreamingSTT(StreamingSTT):
 
 
 class DeepgramStreamingSTT(StreamingSTT):
-    """Live cloud Streaming STT using Deepgram Nova-2 over WebSocket (16kHz linear16 PCM).
+    """Live cloud Streaming STT using Deepgram Nova-3 over WebSocket (16kHz linear16 PCM).
+
+    `key_terms` are words it should expect, such as "Redis". They cost extra, only if given.
 
     Deepgram hangs up after about 10s without data, so KeepAlive messages are sent while idle.
     If the connection drops anyway, it is reopened and the audio of the current turn that has
@@ -109,10 +112,11 @@ class DeepgramStreamingSTT(StreamingSTT):
         self,
         api_key: str,
         sample_rate: int = 16000,
-        model: str = "nova-2",
+        model: str = "nova-3",
         base_url: str = "wss://api.deepgram.com",
         keepalive_s: float = 4.0,
         retry_after_s: float = 5.0,
+        key_terms: Sequence[str] = (),
     ) -> None:
         self._api_key = api_key
         self._sample_rate = sample_rate
@@ -120,7 +124,7 @@ class DeepgramStreamingSTT(StreamingSTT):
             f"{base_url}/v1/listen?model={model}"
             f"&encoding=linear16&sample_rate={sample_rate}&channels=1"
             f"&interim_results=true&punctuate=true&smart_format=true"
-        )
+        ) + "".join(f"&keyterm={quote(term, safe='')}" for term in key_terms)
         self._keepalive_s = keepalive_s
         self._retry_after_s = retry_after_s
         self._ws = None

@@ -1,8 +1,8 @@
 # Phase 1 Voice Loop: known gaps, why they happen, and proposed fixes
 
-**Status:** Items 1, 2, 4, 5, 6 and 7 fixed with TDD (Dec 2026) · item 3 partly fixed · items 8 and 9 open · **Found in:** Phase 1 review, Dec 2026 · Related: [Phase 1 plan, section 6](../phases/phase-1-voice-loop/plan.md)
+**Status:** Items 1, 2, 4, 5, 6 and 7 fixed with TDD (Dec 2026) · items 3 and 8 partly fixed · items 9 and 10 open · **Found in:** Phase 1 review, Dec 2026 · Related: [Phase 1 plan, section 6](../phases/phase-1-voice-loop/plan.md)
 
-Ordered by priority. For fixed items, "What the user sees" and "Why it happens" describe the behaviour **before** the fix. The main case of each item was reproduced with a throwaway script driving `VoiceSession` / `VoiceActivityDetector` with mock providers and synthetic audio. The greeting part of item 1 comes from reading the code. Items 7-9 were found later with the real Deepgram service and synthetic speech. Nothing was tested with a real mic.
+Ordered by priority. For fixed items, "What the user sees" and "Why it happens" describe the behaviour **before** the fix. The main case of each item was reproduced with a throwaway script driving `VoiceSession` / `VoiceActivityDetector` with mock providers and synthetic audio. The greeting part of item 1 comes from reading the code. Items 7-10 were found later with the real Deepgram service and synthetic speech. Nothing was tested with a real mic.
 
 | # | Gap | What the script showed (before any fix) | Status |
 |---|---|---|---|
@@ -13,8 +13,9 @@ Ordered by priority. For fixed items, "What the user sees" and "Why it happens" 
 | 5 | TTFA leaves out the end-of-turn wait | TTFA reported 0.44ms, although 600ms of silence had to pass first | Fixed |
 | 6 | Live STT disconnects after about 10s without speech | With a fake Deepgram that closes when idle, the next speech closed the user's call too | Fixed |
 | 7 | The last words of an answer were cut (live STT) | Real Deepgram: "…in our payment service" became "Used Rudy's for" | Fixed |
-| 8 | Technical words are misheard (live STT) | Real Deepgram: "Redis" became "Rides", "release" or "reduce" | Open |
+| 8 | Technical words are misheard (live STT) | Real Deepgram: "Redis" became "Rides", "release" or "reduce" | Partly fixed (nova-3 + key terms) |
 | 9 | The first sound of a live reply is slow | Real Deepgram TTS: about 0.9-1.2s to first audio | Open |
+| 10 | Half an answer is lost if Deepgram stalls | 8 of 32 live runs, in two bad moments: results came about 5s late, and we wait only 2s | Open |
 
 ## How we fix these: test-driven development
 
@@ -183,20 +184,38 @@ One sentence with Redis, Kafka, Postgres and Kubernetes, spoken by three synthet
 
 | Setup | "Redis" right | "Postgres" right |
 |---|---|---|
-| nova-2 (current) | 0 of 3 | 2 of 3 |
+| nova-2 (used at that time) | 0 of 3 | 2 of 3 |
 | nova-2 + keywords | 1 of 3 | 2 of 3 |
 | nova-3 | 0 of 3 | 2 of 3 |
 | nova-3 + keyterms | 2 of 3 | 3 of 3 |
 
 This is a small sample. Try it with real voices and accents before deciding.
 
-**Proposed fix:** use nova-3 and pass the skills from the job description and resume as key terms. The change is not approved yet.
+**Fix (done):** nova-3, with the technical words from the job description and resume as key terms.
+
+- `backend/app/voice/key_terms.py` has a fixed list of technical words. Only words from that list are sent, at most 50, job description first. Names, phone numbers and employers from the resume cannot be sent.
+- A skill that is missing from the list gets no help. Add it to `TECH_TERMS`.
+- Without a plan (no resume and job description) no key terms are sent.
+- **TDD:** `backend/tests/test_key_terms.py`.
+
+**Bigger live comparison:** 6 technical sentences in 4 synthetic voices, 48 technical words per setup:
+
+| Setup | Technical words right | "Redis" right |
+|---|---|---|
+| nova-2 | 34 of 48 | 1 of 4 |
+| nova-3 | 31 of 48 | 1 of 4 |
+| **nova-3 + 21 key terms** | **41 of 48** | **4 of 4** |
+| nova-3 + 50 key terms | 39 of 48 | 3 of 4 (once "Redux") |
+
+- The gain comes from the key terms. nova-3 alone was not better than nova-2.
+- Three ordinary sentences ("reduce", "release", "radius", "react") got no wrong technical words.
+- Still wrong: "gRPC" (0 of 4) and "Nginx" (1 of 4). The synthetic voices may be saying these badly, so check with a real voice. "caching" is also often written as "cashing".
 
 **Price check (27 Dec 2026, deepgram.com/pricing, pay as you go, streaming):**
 
 | Setup | Per minute | 30 minutes of audio |
 |---|---|---|
-| nova-2 (current; page gives $0.35/hour) | $0.0058 | $0.175 |
+| nova-2 (used before; page gives $0.35/hour) | $0.0058 | $0.175 |
 | nova-3, English | $0.0048 | $0.144 |
 | nova-3, English + key terms ($0.0013 extra) | $0.0061 | $0.183 |
 | nova-3, multilingual + key terms | $0.0071 | $0.213 |
@@ -211,11 +230,20 @@ This is a small sample. Try it with real voices and accents before deciding.
 
 **Possible cause (not confirmed):** `DeepgramAuraStreamingTTS` opens a new HTTPS connection for every clause. Measure with one shared connection first. Twice a reply also took more than 15 seconds to generate; the cause is unknown.
 
+## 10. Half an answer is lost if Deepgram stalls
+
+**What we saw:** in 8 of 32 live runs the answer became "I used Redis for". The 8 were two groups of 4 parallel calls, all stuck together. Results stopped for about 5 seconds and then arrived complete. We stop waiting after 2 seconds (`FINALIZE_WAIT_S`), so the rest was lost.
+
+**Not caused by nova-3, as far as we can tell:** in a second test (25 rounds, 150 calls, nova-2 and nova-3 side by side) one bad moment hit both models equally: no connection could be opened for 3 seconds. It could be our network or Deepgram; we do not know which.
+
+**Proposed fix:** if speech still has no transcript after 2 seconds, keep waiting up to about 6 seconds, and show "still listening" to the user. Normal turns stay as fast as now.
+
 ## What is left
 
-1. **Item 8**, because it affects scores.
+1. **Item 10**, because it loses half an answer.
 2. **Item 9**.
 3. **Item 3**, the two steps above.
+4. **Item 8**: check "gRPC" and "Nginx" with a real voice.
 
 ## Before calling this verified
 
