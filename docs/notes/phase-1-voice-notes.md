@@ -76,6 +76,26 @@ Sending mic audio all the time would also keep it open, but silence is then bill
 - The first sound of a reply takes about a second. This is slower than our target.
 - The API key is only in `backend/.env`, which git ignores. Tests are pinned to mock providers, so they never spend money.
 
+## Why the last word was cut, in plain English
+
+Think of Deepgram as a person typing what you say. They are always a little behind you.
+
+1. You say "...in our payment service" and stop.
+2. After 600ms of silence we decide you are done, and tell Deepgram: "give me the final text now" (`Finalize`).
+3. Deepgram is still up to a second behind. It has only heard up to "...payment ser".
+4. It must answer now, so it closes the text there. Half a word is not a word, so it writes "...in our payment".
+5. The other half ("vice") arrives as a separate piece. It makes no sense alone, so it becomes empty text.
+
+The word is lost because we cut the audio in the middle of it, not because Deepgram misheard it.
+
+There was a second mistake: we waited only 80ms for the answer, so sometimes even finished words arrived too late.
+
+**Fix:** let Deepgram catch up. It notices your silence and finishes the text by itself. We ask only if it has not finished after 500ms.
+
+**Price:** the AI starts answering about 0.6s later.
+
+**Lesson:** the fake server answered instantly, so it could never show this bug. Test timing with the real service.
+
 ## Open
 
 - [ ] Misheard technical words (item 8)
