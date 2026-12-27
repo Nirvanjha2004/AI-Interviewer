@@ -284,6 +284,21 @@ Both misses had one cause: "I moved the" was heard as "I moved that." with a ful
 3. **Item 10**: one later live run had a result about 6 seconds late, so 6 seconds is not always enough.
 4. **Item 8**: check "gRPC" and "Nginx" with a real voice.
 
+## Full run in a real browser (27 Dec 2026)
+
+Chrome, the real frontend and backend, live Deepgram. The mic was fed synthetic speech, and the LLM was mock.
+
+**Worked:** the whole interview from resume to scorecard (11 answers), captions, a nod, an interruption (paused after 0.4s, stopped after 1.3s), 15 seconds of silence, mute, ending the call. No browser errors. The AI's voice started 1.5-1.9s after the user stopped.
+
+**Problems found:**
+
+| Problem | Evidence |
+|---|---|
+| **The start of an answer can be lost at normal volume (item 3)** | "I would use a token bucket in Redis for each client, return..." became "Client return..." and "In Redis, for each client, return...". Speech was detected 1.5s after it began, and only about 0.3s is kept |
+| Quiet speech is worse | The 9 clips at 35% volume: 5 never detected in an offline check |
+| Loud echo makes the AI interrupt itself | With 60% of the AI's voice fed back: cut off 2 times. With 10% and 30%: none. Chrome's echo cancellation was not part of this test |
+| "for" heard as "fur." | The unfinished-sentence check missed it, so one answer became two |
+
 ## Before calling this verified
 
 **Done with real Deepgram STT and TTS** (synthetic speech, fake LLM, no browser): a normal answer, a nod over the AI, "wait" over the AI, 18 seconds of silence, and a line dropped mid-sentence. A very short "yeah" (0.24s clip) did not pause the AI at all.

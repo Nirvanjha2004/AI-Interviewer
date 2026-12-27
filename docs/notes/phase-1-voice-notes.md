@@ -184,3 +184,9 @@ If you carry on in time, both parts become one answer. If not, the AI gets what 
 **What it cannot do:** "I used Redis" and then a pause looks finished, so the AI will still jump in.
 
 This is a different wait from the 6 seconds above. That one is for Deepgram to finish typing. This one is for you to finish thinking.
+
+## The first full run in a browser
+
+A complete interview worked in Chrome with live Deepgram, synthetic speech and a mock LLM.
+
+**The most important bug left:** the start of an answer can disappear, even at normal volume. We call it speech only after 0.2 seconds of loud sound **in a row**. Real speech has small gaps between syllables, and each gap restarts the count. In one test it took 1.5 seconds, and we keep only the last 0.3, so "I would use a token bucket" was lost.
