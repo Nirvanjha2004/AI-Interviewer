@@ -68,6 +68,13 @@ class STTStatusEvent(BaseModel):
     available: bool
 
 
+class STTWaitingEvent(BaseModel):
+    """The transcript of the answer is late (True), or the wait is over (False)."""
+
+    type: Literal["stt.waiting"] = "stt.waiting"
+    waiting: bool
+
+
 class AITextDeltaEvent(BaseModel):
     """Streamed words from the AI Interviewer as it speaks."""
 
@@ -168,6 +175,7 @@ ServerEvent = Union[
     STTPartialEvent,
     STTFinalEvent,
     STTStatusEvent,
+    STTWaitingEvent,
     AITextDeltaEvent,
     AudioChunkEvent,
     AudioClearEvent,

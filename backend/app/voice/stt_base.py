@@ -87,6 +87,10 @@ class MockStreamingSTT(StreamingSTT):
         return final_text
 
 
+class _LineDropped(Exception):
+    """The Deepgram connection closed while we were waiting for a transcript."""
+
+
 class DeepgramStreamingSTT(StreamingSTT):
     """Live cloud Streaming STT using Deepgram Nova-3 over WebSocket (16kHz linear16 PCM).
 
@@ -101,7 +105,9 @@ class DeepgramStreamingSTT(StreamingSTT):
 
     MAX_UNCONFIRMED_CHUNKS = 3000  # one minute of 20ms chunks
     CONNECT_TIMEOUT_S = 3.0
-    FINALIZE_WAIT_S = 2.0  # at most: we stop waiting as soon as the last words arrive
+    # At most: we stop waiting as soon as the last words arrive, normally within a second.
+    # Results were seen to stall for about 5 seconds, and giving up then loses half an answer.
+    FINALIZE_WAIT_S = 6.0
     # Finalize cuts a word that is still being processed. Deepgram normally ends the text by
     # itself once it hears the pause, so give it this long before asking.
     PAUSE_DETECTION_S = 0.5
@@ -132,6 +138,7 @@ class DeepgramStreamingSTT(StreamingSTT):
         self._latest_partial: str = ""
         self._final_segments: List[str] = []
         self._got_final = asyncio.Event()
+        self._line_dropped = False
         # Audio of this turn without a final transcript: (where it ends on this connection, pcm)
         self._unconfirmed: Deque[Tuple[float, bytes]] = deque(maxlen=self.MAX_UNCONFIRMED_CHUNKS)
         self._sent_s: float = 0.0
@@ -150,6 +157,7 @@ class DeepgramStreamingSTT(StreamingSTT):
             open_timeout=self.CONNECT_TIMEOUT_S,
         )
         self._ws = ws
+        self._line_dropped = False
         self._sent_s = self._covered_s = self._turn_start_s = 0.0
         self._tasks = [
             asyncio.create_task(self._read_loop(ws)),
@@ -210,6 +218,8 @@ class DeepgramStreamingSTT(StreamingSTT):
                     self._handle_message(json.loads(raw))
                 except Exception:  # noqa: BLE001 - one odd message must not stop the captions
                     logger.warning("Unreadable Deepgram message", exc_info=True)
+        self._line_dropped = True
+        self._got_final.set()  # wake up whoever waits for a transcript
 
     def _handle_message(self, msg: dict) -> None:
         channel = msg.get("channel")
@@ -260,17 +270,18 @@ class DeepgramStreamingSTT(StreamingSTT):
 
     async def _flush(self) -> None:
         """Ask for the transcript of the audio that has none yet, and wait for it."""
-        if not self._unconfirmed:
-            return
+        if self._unconfirmed:
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(self._finalize_with_retry(), timeout=self.FINALIZE_WAIT_S)
+
+    async def _finalize_with_retry(self) -> None:
         for _ in range(2):  # the second try is for a line that dropped
             if self._ws is None and not await self._reconnect():
                 return
             try:
-                await asyncio.wait_for(self._finalize_all(), timeout=self.FINALIZE_WAIT_S)
+                await self._finalize_all()
                 return
-            except asyncio.TimeoutError:
-                return
-            except websockets.ConnectionClosed:
+            except (websockets.ConnectionClosed, _LineDropped):
                 await self._disconnect()
 
     async def _finalize_all(self) -> None:
@@ -282,12 +293,18 @@ class DeepgramStreamingSTT(StreamingSTT):
                 return
             self._got_final.clear()
             await self._ws.send(json.dumps({"type": "Finalize"}))
-            await self._got_final.wait()
+            await self._next_final()
 
     async def _wait_until_transcribed(self) -> None:
         while not self._all_transcribed():
             self._got_final.clear()
+            await self._next_final()
+
+    async def _next_final(self) -> None:
+        if not self._line_dropped:
             await self._got_final.wait()
+        if self._line_dropped:
+            raise _LineDropped
 
     def _all_transcribed(self) -> bool:
         waiting_s = self._sent_s - max(self._covered_s, self._turn_start_s)

@@ -19,6 +19,8 @@ interface RoomStageProps {
   questionIndex: number;
   totalQuestions: number;
   aiState: AiState;
+  /** The answer is over, but its transcript is late. */
+  stillListening: boolean;
   micLevel: number;
   muted: boolean;
   aiCaption: string;
@@ -156,6 +158,8 @@ export function RoomStage(props: RoomStageProps) {
     ? connecting
       ? "Connecting…"
       : "Waiting to start"
+    : props.stillListening
+    ? "Still listening…"
     : aiState === "speaking"
     ? "Interviewer speaking"
     : aiState === "listening"
@@ -216,7 +220,7 @@ export function RoomStage(props: RoomStageProps) {
             {interviewerPhoto ? (
               <span className="ai-pill">
                 <span className="mini-orb" />
-                AI interviewer · {connected ? STATE_LABEL[aiState] : "ready"}
+                AI interviewer · {connected ? (props.stillListening ? "one moment…" : STATE_LABEL[aiState]) : "ready"}
               </span>
             ) : (
               <div className="orb-wrap" data-state={connected ? aiState : "idle"}>
@@ -272,7 +276,7 @@ export function RoomStage(props: RoomStageProps) {
           <div className="your-view-dim" aria-hidden="true" />
         <section className="notes" aria-label="Live transcript">
           <header className="notes-head">
-            <span className="status-line">
+            <span className="status-line" role="status">
               <span className={`status-dot ${connected ? "on" : ""}`} />
               {feedStatus}
             </span>

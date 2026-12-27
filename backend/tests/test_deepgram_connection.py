@@ -28,6 +28,7 @@ class FakeDeepgram:
     def __init__(self, idle_s: float = 10.0) -> None:
         self.idle_s = idle_s
         self.finalize_delay_s = 0.0
+        self.ignores_finalize = False
         self.audio: list[list[bytes]] = []  # per connection
         self.texts: list[dict] = []
         self.sockets: list = []
@@ -61,7 +62,7 @@ class FakeDeepgram:
                     heard.append(msg)
                     continue
                 self.texts.append(json.loads(msg))
-                if self.texts[-1]["type"] == "Finalize":
+                if self.texts[-1]["type"] == "Finalize" and not self.ignores_finalize:
                     await asyncio.sleep(self.finalize_delay_s)
                     await self.say(f"heard {len(heard)} chunks", 0, len(heard), from_finalize=True)
 
@@ -296,5 +297,65 @@ async def test_finalize_is_not_sent_while_the_last_word_is_still_being_transcrib
     task = asyncio.create_task(deepgram_notices_the_pause())
     assert await asyncio.wait_for(stt.finalize(), 0.4) == "in our payment service."
     assert {"type": "Finalize"} not in deepgram.texts
+    await task
+    await stt.close()
+
+
+async def test_a_five_second_stall_does_not_lose_half_the_answer(deepgram):
+    """Seen with the real service: 8 of 32 answers ended at "I used Redis for"."""
+    stt = make_stt(deepgram)
+    deepgram.ignores_finalize = True  # a stalled service does not answer this either
+    stt.start_turn()
+    for i in range(100):
+        await stt.feed_audio(chunk(i))
+    await deepgram.say("I used Redis for", 0, 50, is_final=False)
+    await asyncio.sleep(0.05)
+
+    async def recover() -> None:
+        await asyncio.sleep(4.8)
+        await deepgram.say("I used Redis for caching.", 0, 75)
+
+    task = asyncio.create_task(recover())
+    started = asyncio.get_running_loop().time()
+    assert await stt.finalize() == "I used Redis for caching."
+    assert asyncio.get_running_loop().time() - started < 5.3  # not the full 6 seconds
+    await task
+    await stt.close()
+
+
+async def test_a_line_that_keeps_dropping_cannot_double_the_wait(deepgram):
+    stt = make_stt(deepgram)
+    stt.FINALIZE_WAIT_S = 1.0
+    stt.start_turn()
+    await stt.feed_audio(chunk(1))
+    deepgram.ignores_finalize = True
+
+    async def drop() -> None:
+        await asyncio.sleep(0.8)
+        await deepgram.sockets[0].close(1011)
+
+    task = asyncio.create_task(drop())
+    started = asyncio.get_running_loop().time()
+    await stt.finalize()
+    assert asyncio.get_running_loop().time() - started < 1.3
+    await task
+    await stt.close()
+
+
+async def test_a_drop_during_the_wait_is_noticed_and_the_answer_is_recovered(deepgram):
+    stt = make_stt(deepgram)
+    stt.start_turn()
+    for i in range(5):
+        await stt.feed_audio(chunk(i))
+    deepgram.ignores_finalize = True
+
+    async def drop() -> None:
+        await asyncio.sleep(0.2)
+        deepgram.ignores_finalize = False
+        await deepgram.sockets[0].close(1011)
+
+    task = asyncio.create_task(drop())
+    assert await asyncio.wait_for(stt.finalize(), 2) == "heard 5 chunks"
+    assert len(deepgram.audio) == 2
     await task
     await stt.close()

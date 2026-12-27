@@ -101,6 +101,7 @@ export default function App() {
   const [devText, setDevText] = useState("");
   const [micError, setMicError] = useState<string | null>(null);
   const [sttDown, setSttDown] = useState(false);
+  const [stillListening, setStillListening] = useState(false);
 
   // Phase 2 Multi-Agent Brain state
   const [plan, setPlan] = useState<InterviewPlan | null>(null);
@@ -166,6 +167,10 @@ export default function App() {
 
       case "stt.status":
         setSttDown(!ev.available);
+        break;
+
+      case "stt.waiting":
+        setStillListening(ev.waiting);
         break;
 
       case "ai.text_delta":
@@ -257,6 +262,7 @@ export default function App() {
     setBargeInCount(0);
     setMetrics(null);
     setSttDown(false);
+    setStillListening(false);
     setStartedAt(Date.now());
     setAiState("idle");
 
@@ -297,6 +303,7 @@ export default function App() {
     setAiState("idle");
     setStartedAt(null);
     setSttDown(false);
+    setStillListening(false);
   };
 
   const toggleMute = () => {
@@ -448,6 +455,7 @@ export default function App() {
           questionIndex={stageInfo.questionIndex}
           totalQuestions={stageInfo.totalQuestions || plan?.core_questions.length || 0}
           aiState={vadSpeaking ? "listening" : aiState}
+          stillListening={stillListening}
           micLevel={micLevel}
           muted={muted}
           aiCaption={lastAi?.text ?? ""}

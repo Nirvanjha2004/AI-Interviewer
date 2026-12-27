@@ -98,7 +98,9 @@ There was a second mistake: we waited only 80ms for the answer, so sometimes eve
 
 ## Open
 
-- [ ] Misheard technical words (item 8)
+- [x] Misheard technical words (item 8), except "gRPC" and "Nginx"
+- [x] Half an answer lost when Deepgram stalls (item 10)
+- [ ] A pause to think ends the turn (item 11)
 - [ ] Slow first audio (item 9)
 - [x] Deepgram idle disconnect (item 6)
 - [ ] Rest of the noise problem (item 3)
@@ -114,4 +116,57 @@ There was a second mistake: we waited only 80ms for the answer, so sometimes eve
 - Only words from our own list of technical terms are sent, so no personal details from the resume.
 - Cost: about $0.183 for 30 minutes of audio, instead of $0.175. nova-3 is on a promotional price.
 
-**New problem found:** sometimes Deepgram's results stop for about 5 seconds. We wait only 2, so half the answer is lost. Not fixed yet (item 10 in the follow-ups).
+## How we know the user has finished, in plain English
+
+Two different questions, answered by two different parties:
+
+| Question | Who answers | How |
+|---|---|---|
+| Has the user stopped talking? | Our code | 0.6 seconds of silence |
+| Is this piece of text settled? | Deepgram | `is_final: true` |
+
+**Has the user stopped?** The mic gives us small pieces of audio, 0.02 seconds each. We measure how loud each piece is. After 30 quiet pieces in a row (30 × 0.02 = 0.6 seconds) we say the user is done. The words do not matter here.
+
+**What does `is_final` mean?** Deepgram guesses while it listens, and corrects its guess as more words come. `is_final` means "I will not change this text any more". It does **not** mean "the user has finished". Deepgram settles a piece of text when it hears a pause, when it has enough audio, or when we ask with `Finalize`.
+
+## How we know the whole text has arrived
+
+We compare **seconds of audio**, not words.
+
+1. We send the voice while it is being recorded, and add up the length of every piece we send.
+2. Deepgram says which part of the audio each text covers: "final up to 2.8 seconds".
+3. We subtract.
+
+| We sent | Final text up to | Difference | Meaning |
+|---|---|---|---|
+| 3.1s | 1.0s | 2.1s | Words are missing, wait |
+| 3.1s | 2.8s | 0.3s | Complete, send it to the LLM |
+
+**Rule: a difference of 0.6 seconds or less means complete.** The turn ended because of 0.6 seconds of silence, so the last 0.6 seconds hold no words.
+
+This is audio time, not clock time. If Deepgram's message comes 5 seconds late, it still says "up to 2.8 seconds", so the rule still works.
+
+**It does not tell us if the words are right.** If Deepgram writes "release" for "Redis", the text still counts as complete.
+
+## Why we wait up to 6 seconds, not 2
+
+Sometimes Deepgram gets stuck for about 5 seconds. We gave up after 2, so the LLM got half an answer:
+
+- **Before:** "I used Redis for"
+- **Now:** "I used Redis for caching in our payment service"
+
+Six seconds is the **maximum**. We continue when the text is complete or when 6 seconds have passed, whichever comes first. It is like saying "I will wait at most 30 minutes for the pizza": if it comes after 10, you eat after 10.
+
+| Full text arrives after | We send it to the LLM after |
+|---|---|
+| 0.7s (normal) | 0.7s |
+| 4.5s (stuck) | 4.5s, complete |
+| Never | 6s, with the words we have |
+
+After 2 seconds the screen shows "Still listening…", so the user does not think the app is frozen.
+
+**We do not know why it gets stuck.** It could be our internet, the route, Deepgram's servers or the model. From outside they all look the same: the message comes late.
+
+## Not fixed yet: a pause to think
+
+If you say "I used Redis for", think for a second and then say "caching", we decide after 0.6 seconds that you are done. The AI starts to answer, and "caching" becomes a second answer. The 6 second wait does not help here: that wait is for Deepgram, not for the user. See item 11 in the follow-ups.

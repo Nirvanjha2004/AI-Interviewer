@@ -1,6 +1,6 @@
 # Phase 1 Voice Loop: known gaps, why they happen, and proposed fixes
 
-**Status:** Items 1, 2, 4, 5, 6 and 7 fixed with TDD (Dec 2026) · items 3 and 8 partly fixed · items 9 and 10 open · **Found in:** Phase 1 review, Dec 2026 · Related: [Phase 1 plan, section 6](../phases/phase-1-voice-loop/plan.md)
+**Status:** Items 1, 2, 4, 5, 6, 7 and 10 fixed with TDD (Dec 2026) · items 3 and 8 partly fixed · items 9 and 11 open · **Found in:** Phase 1 review, Dec 2026 · Related: [Phase 1 plan, section 6](../phases/phase-1-voice-loop/plan.md)
 
 Ordered by priority. For fixed items, "What the user sees" and "Why it happens" describe the behaviour **before** the fix. The main case of each item was reproduced with a throwaway script driving `VoiceSession` / `VoiceActivityDetector` with mock providers and synthetic audio. The greeting part of item 1 comes from reading the code. Items 7-10 were found later with the real Deepgram service and synthetic speech. Nothing was tested with a real mic.
 
@@ -15,7 +15,8 @@ Ordered by priority. For fixed items, "What the user sees" and "Why it happens" 
 | 7 | The last words of an answer were cut (live STT) | Real Deepgram: "…in our payment service" became "Used Rudy's for" | Fixed |
 | 8 | Technical words are misheard (live STT) | Real Deepgram: "Redis" became "Rides", "release" or "reduce" | Partly fixed (nova-3 + key terms) |
 | 9 | The first sound of a live reply is slow | Real Deepgram TTS: about 0.9-1.2s to first audio | Open |
-| 10 | Half an answer is lost if Deepgram stalls | 8 of 32 live runs, in two bad moments: results came about 5s late, and we wait only 2s | Open |
+| 10 | Half an answer is lost if Deepgram stalls | 8 of 32 live runs, in two bad moments: results came about 5s late, and we waited only 2s | Fixed |
+| 11 | Thinking for more than 0.6s ends the turn | From reading the code: "I used Redis for… (pause)" is sent as a full answer | Open |
 
 ## How we fix these: test-driven development
 
@@ -171,7 +172,7 @@ Example: 600ms wait + 480ms TTFA = about 1080ms of silence, plus network.
 **TDD (done):** `backend/tests/test_deepgram_connection.py`
 
 - **Red:** a slow final transcript; one that covers only part of the audio; one that never comes; a very late one that must not leak into the next answer; no `Finalize` while the last word is still being transcribed.
-- **Green:** give Deepgram up to 500ms to notice the pause and finish by itself. Send `Finalize` only after that. Wait 2 seconds at most, and then keep the words heard so far.
+- **Green:** give Deepgram up to 500ms to notice the pause and finish by itself. Send `Finalize` only after that. Wait 2 seconds at most (6 since item 10), and then keep the words heard so far.
 - **Live check:** the last word was there in 32 of 32 runs.
 
 **Cost:** STT at the end of a turn now takes about 0.6-0.8s instead of 0.09s. The user has already waited 600ms of silence by then, so part of this could be saved by using Deepgram's own pause detection to end the turn.
@@ -232,15 +233,37 @@ This is a small sample. Try it with real voices and accents before deciding.
 
 ## 10. Half an answer is lost if Deepgram stalls
 
-**What we saw:** in 8 of 32 live runs the answer became "I used Redis for". The 8 were two groups of 4 parallel calls, all stuck together. Results stopped for about 5 seconds and then arrived complete. We stop waiting after 2 seconds (`FINALIZE_WAIT_S`), so the rest was lost.
+**What we saw:** in 8 of 32 live runs the answer became "I used Redis for". The 8 were two groups of 4 parallel calls, all stuck together. Results stopped for about 5 seconds and then arrived complete. We stopped waiting after 2 seconds (`FINALIZE_WAIT_S`), so the rest was lost.
 
-**Not caused by nova-3, as far as we can tell:** in a second test (25 rounds, 150 calls, nova-2 and nova-3 side by side) one bad moment hit both models equally: no connection could be opened for 3 seconds. It could be our network or Deepgram; we do not know which.
+**The cause of the stall is not known.** All 4 parallel calls froze together, so it was something they share: our network, the route, or Deepgram. nova-3 is not ruled out either, because only nova-3 was running then. A second test (150 calls, nova-2 and nova-3 side by side) had no such stall. It had one moment when no connection could be opened, for both models.
 
-**Proposed fix:** if speech still has no transcript after 2 seconds, keep waiting up to about 6 seconds, and show "still listening" to the user. Normal turns stay as fast as now.
+**Fix (done):** the wait does not cure the stall; it saves the answer.
+
+- Wait up to 6 seconds in total. The wait still ends as soon as the text is complete, so normal answers are not slower.
+- After 2 seconds the server sends `stt.waiting`, and the room shows "Still listening…".
+- If the line drops during the wait, that is noticed at once. We reconnect and send the audio again.
+
+**TDD:** `test_deepgram_connection.py` (a 4.8s stall, a drop during the wait, a wait that must not double), `test_still_listening.py` and `stillListening.test.tsx`.
+
+**Live check:** 32 of 32 answers complete. No stall longer than 2 seconds happened in that run, so the 6 second wait itself is proven only with the fake server.
+
+**Limits:** a stall longer than 6 seconds still loses words. Typed answers and other messages from the browser wait too while this wait is running.
+
+## 11. Thinking for more than 0.6s ends the turn
+
+**What the user sees:** they say "I used Redis for", think for a second, and the AI already starts to answer. "Caching" becomes a separate answer, and the scorer grades the two halves separately.
+
+**Why it happens:** the turn ends after 600ms of silence, whatever the words were. Deepgram's `is_final` does not help. It means "this text will not change", not "the user is done".
+
+**Options:**
+
+1. Wait 1.5s for everyone. Simple, but every reply gets about 1s slower.
+2. Look at the words: if the text ends like an unfinished sentence ("for", "and", "because"), wait up to 2s. Suggested first step. It cannot catch "I used Redis" followed by a pause.
+3. Use a model made for detecting the end of a turn, such as Deepgram Flux. Biggest change; not tested.
 
 ## What is left
 
-1. **Item 10**, because it loses half an answer.
+1. **Item 11**, because people pause to think in interviews.
 2. **Item 9**.
 3. **Item 3**, the two steps above.
 4. **Item 8**: check "gRPC" and "Nginx" with a real voice.

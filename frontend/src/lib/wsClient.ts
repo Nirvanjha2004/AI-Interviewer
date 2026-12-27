@@ -12,6 +12,7 @@ export type ServerEvent =
   | { type: "stt.partial"; turn_id: number; text: string }
   | { type: "stt.final"; turn_id: number; text: string }
   | { type: "stt.status"; available: boolean }
+  | { type: "stt.waiting"; waiting: boolean }
   | { type: "ai.text_delta"; turn_id: number; text: string }
   | {
       type: "audio.chunk";

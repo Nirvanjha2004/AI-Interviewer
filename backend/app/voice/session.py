@@ -25,6 +25,7 @@ from app.voice.protocol import (
     STTFinalEvent,
     STTPartialEvent,
     STTStatusEvent,
+    STTWaitingEvent,
     ScorerTurnEvaluatedEvent,
     StageChangedEvent,
     TelemetryLLMCallEvent,
@@ -48,6 +49,8 @@ WrapUpHook = Callable[["FinalScorecard", List[str]], Awaitable[List[dict]]]
 PREROLL_ONSET_CHUNKS = 5
 # Speech over the last bit of a reply is an early answer ("Yes."), not a nod.
 EARLY_ANSWER_S = 1.0
+# After this long without the full transcript, tell the user we are still working on it.
+STILL_LISTENING_AFTER_S = 2.0
 
 
 class VoiceSession:
@@ -196,7 +199,7 @@ class VoiceSession:
             self.latency.mark_user_speech_ended(
                 turn_id, silence_ms=self.vad.end_of_turn_silence_ms
             )
-            final_text = (await self.stt.finalize()).strip()
+            final_text = (await self._final_transcript()).strip()
             await self._report_stt_status()
             self.latency.mark_stt_final(turn_id)
             if self._undecided:
@@ -223,6 +226,19 @@ class VoiceSession:
         self.latency.mark_stt_final(turn_id)
         await self._emit(STTFinalEvent(turn_id=turn_id, text=cleaned).model_dump())
         await self._start_ai_response(turn_id, cleaned)
+
+    async def _final_transcript(self) -> str:
+        task = asyncio.create_task(self.stt.finalize())
+        try:
+            await asyncio.wait({task}, timeout=STILL_LISTENING_AFTER_S)
+            if task.done() or self.is_ai_speaking:  # no message for a nod while the AI talks
+                return await task
+            await self._emit(STTWaitingEvent(waiting=True).model_dump())
+            text = await task
+            await self._emit(STTWaitingEvent(waiting=False).model_dump())
+            return text
+        finally:
+            task.cancel()  # no effect if it is done
 
     async def _report_stt_status(self) -> None:
         if self.stt.available != self._stt_available:
