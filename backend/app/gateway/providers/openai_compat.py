@@ -39,7 +39,8 @@ class OpenAICompatProvider(LLMProvider):
         }
         payload = {
             "model": self.model,
-            "messages": messages,
+            # The script for the mock model must never reach a real one.
+            "messages": [m for m in messages if not m.get("content", "").startswith("__MOCK_REPLY__:")],
             "stream": True,
             "temperature": temperature,
             "max_tokens": max_tokens,
@@ -64,8 +65,14 @@ class OpenAICompatProvider(LLMProvider):
                     data = line[6:].strip()
                     if data == "[DONE]":
                         break
-                    chunk = json.loads(data)
-                    delta = chunk["choices"][0].get("delta", {}).get("content")
+                    try:
+                        chunk = json.loads(data)
+                    except json.JSONDecodeError:
+                        continue
+                    if chunk.get("error"):
+                        raise ProviderError(f"{self.name} error: {str(chunk['error'])[:200]}", status_code=502)
+                    choices = chunk.get("choices") or [{}]  # some send usage-only chunks
+                    delta = (choices[0].get("delta") or {}).get("content")
                     if delta:
                         yield delta
         except httpx.HTTPError as exc:

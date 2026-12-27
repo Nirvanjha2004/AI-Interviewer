@@ -53,6 +53,7 @@ PREROLL_S = 1.0
 PREROLL_ONSET_CHUNKS = 5
 # Speech over the last bit of a reply is an early answer ("Yes."), not a nod.
 EARLY_ANSWER_S = 1.0
+LLM_TROUBLE = "Sorry, I am having trouble on my side. Give me a moment and then say that again."
 # After this long without the full transcript, tell the user we are still working on it.
 STILL_LISTENING_AFTER_S = 2.0
 # Shortest wait for the rest of a sentence. Audio that queued up while we waited for the
@@ -542,6 +543,13 @@ class VoiceSession:
         if turn_id in self._cancelled_turn_ids:
             return
         clause_index = reply.start_clause(clause)
+        try:
+            await self._send_audio(reply, clause_index, clause)
+        except Exception:  # noqa: BLE001 - without a voice the words are still on screen
+            logging.getLogger(__name__).warning("Text-to-speech failed", exc_info=True)
+
+    async def _send_audio(self, reply: ReplyPlayback, clause_index: int, clause: str) -> None:
+        turn_id = reply.turn_id
         async for pcm in self.tts.stream_audio(clause):
             if turn_id in self._cancelled_turn_ids:
                 return
@@ -587,6 +595,7 @@ class VoiceSession:
         turn_id = reply.turn_id
         chunker = SentenceChunker(min_comma_words=8)
         first_token_recorded = False
+        said = ""
         try:
             async for token in self.llm.stream_reply(self.history):
                 if turn_id in self._cancelled_turn_ids:
@@ -595,6 +604,7 @@ class VoiceSession:
                     self.latency.mark_llm_first_token(turn_id)
                     first_token_recorded = True
 
+                said += token
                 await self._emit(AITextDeltaEvent(turn_id=turn_id, text=token).model_dump())
 
                 for clause in chunker.feed(token):
@@ -602,5 +612,10 @@ class VoiceSession:
 
             for tail in chunker.flush():
                 await self._speak_clause(reply, tail)
+        except Exception:  # noqa: BLE001 - never leave the candidate waiting in silence
+            logging.getLogger(__name__).exception("The reply failed")
+            if not said:
+                await self._safe_emit(AITextDeltaEvent(turn_id=turn_id, text=LLM_TROUBLE).model_dump())
+                await self._speak_clause(reply, LLM_TROUBLE)
         finally:
             self._save_heard_text(reply)

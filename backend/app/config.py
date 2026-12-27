@@ -51,6 +51,10 @@ class Settings(BaseSettings):
     # Total silence that ends a turn when the text stops mid-sentence ("I used Redis for")
     unfinished_wait_ms: int = 2000
 
+    # The "simulate an outage" switch always works with the mock model. With a real one it must
+    # be turned on here, because anyone who can reach the server can use it.
+    allow_chaos: bool = False
+
     # CORS for local frontend dev server
     frontend_origin: str = "http://localhost:3000"
 
