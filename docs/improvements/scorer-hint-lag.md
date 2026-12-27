@@ -1,8 +1,8 @@
 # Improvement: Silent Scorer hint is one turn stale
 
-**Status:** Proposed (not implemented) · **Found in:** Phase 2 review · **Priority:** fix before the Scorer becomes LLM-backed
+**Status:** Problems 1-5 fixed with TDD in `backend/tests/test_director_fixes.py`; problem 6 was fixed earlier · **Found in:** Phase 2 review · **Priority:** fix before the Scorer becomes LLM-backed
 
-## What happens today
+## What happened before the fix
 
 The Scorer runs in the background (`VoiceSession._spawn_bg_scorer`, `backend/app/voice/session.py`) and never delays voice. Its result is stored in `InterviewStateMachine._latest_eval`. On the **next** candidate turn, `advance_after_candidate_turn()` reads it through `_consume_scorer_hint()`.
 

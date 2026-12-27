@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Optional
 
@@ -7,6 +8,29 @@ from app.agents.guardrails import detect_prompt_injection
 from app.agents.schemas import CoreQuestion, InterviewPlan, InterviewStage, TurnEvaluation
 
 VAGUE_MARKERS = ("i don't know", "not sure", "no idea", "just made it fast", "nothing much")
+
+# Requests to hear the question again. These are not answers.
+_REPEAT_MAX_WORDS = 15
+_REPEAT_REQUEST = re.compile(
+    r"\b(?:repeat|rephrase) (?:the|your) question\b"
+    r"|(?:^|\byou |\bplease )(?:please )?(?:repeat|rephrase) (?:that|it|yourself)\b"
+    r"|(?:^|\byou |\bplease )(?:please )?say (?:that|it) again\b"
+    r"|\bwhat was (?:the|your) question\b"
+    r"|\bwhat do you mean\b"
+    r"|\bi (?:didn't|did not|couldn't|could not|don't|do not) (?:quite )?(?:catch|understand|hear|get|follow) "
+    r"(?:(?:the|your) question\b|(?:that|you)(?: sorry| please)?$)"
+    r"|^(?:sorry|pardon|pardon me|come again|what)$"
+)
+_FILLERS = re.compile(r"^(?:(?:wait|um|uh|hey|so|yeah|okay|ok) )+")
+
+
+def is_repeat_request(text: str) -> bool:
+    """True for "Can you repeat the question?" and the like."""
+    words = " ".join(re.sub(r"[^\w']+", " ", text.lower().replace("’", "'")).split())
+    words = _FILLERS.sub("", words)
+    if not words or len(words.split()) > _REPEAT_MAX_WORDS:
+        return False
+    return bool(_REPEAT_REQUEST.search(words))
 
 
 @dataclass(frozen=True)
@@ -19,6 +43,7 @@ class StageDecision:
     rambling_detected: bool = False
     prompt_injection_detected: bool = False
     should_emit_scorecard: bool = False
+    followup_number: int = 0
 
 
 class InterviewStateMachine:
@@ -60,8 +85,9 @@ class InterviewStateMachine:
         return q.topic if q else "Wrap-Up"
 
     def record_scorer_evaluation(self, evaluation: TurnEvaluation) -> None:
-        """Store the Silent Scorer's latest background note for the next turn decision."""
-        self._latest_eval = evaluation
+        """Store the Silent Scorer's latest background note. Grading can finish out of order."""
+        if self._latest_eval is None or evaluation.turn_id >= self._latest_eval.turn_id:
+            self._latest_eval = evaluation
 
     def _looks_vague_or_short(self, candidate_text: str) -> bool:
         words = candidate_text.strip().split()
@@ -70,20 +96,30 @@ class InterviewStateMachine:
         lower = candidate_text.lower()
         return any(marker in lower for marker in VAGUE_MARKERS)
 
-    def _consume_scorer_hint(self) -> tuple[bool, str]:
-        if self._latest_eval is None:
-            return False, ""
-        ev = self._latest_eval
-        self._latest_eval = None
-        wants_probe = bool(ev.needs_probe or ev.technical_depth <= 3)
-        return wants_probe, ev.whisper_to_interviewer
+    def _consume_scorer_hint(self) -> str:
+        """Advice for a follow-up on the current topic.
+
+        The note is about the previous answer, so it never decides whether to follow up.
+        """
+        ev, self._latest_eval = self._latest_eval, None
+        if ev is None or ev.stage == InterviewStage.INTRO or ev.topic != self.current_topic:
+            return ""
+        return ev.whisper_to_interviewer if ev.needs_probe else ""
 
     def advance_after_candidate_turn(self, candidate_text: str) -> StageDecision:
         """Decide which room we should be in for the Interviewer's next spoken reply (<1ms)."""
+        if self.stage != InterviewStage.WRAP_UP and is_repeat_request(candidate_text):
+            return StageDecision(
+                stage=self.stage,
+                topic=self.current_topic,
+                question_index=self.question_index,
+                reason="repeat_requested",
+            )
+
         word_count = len(candidate_text.strip().split())
         rambling = word_count > self.rambling_word_limit
         injection = detect_prompt_injection(candidate_text)
-        scorer_wants_probe, scorer_hint = self._consume_scorer_hint()
+        scorer_hint = self._consume_scorer_hint()
 
         if self.stage == InterviewStage.INTRO:
             self.intro_turns += 1
@@ -95,7 +131,6 @@ class InterviewStateMachine:
                 topic=self.current_topic,
                 question_index=self.question_index,
                 reason="intro_complete",
-                coaching_hint=scorer_hint,
                 rambling_detected=rambling,
                 prompt_injection_detected=injection,
             )
@@ -104,14 +139,10 @@ class InterviewStateMachine:
             vague = self._looks_vague_or_short(candidate_text)
             can_followup = self.followups_on_current_topic < self.max_followups_per_topic
 
-            if (vague or scorer_wants_probe or injection) and can_followup:
+            if (vague or injection) and can_followup:
                 self.stage = InterviewStage.FOLLOW_UP
                 self.followups_on_current_topic += 1
-                reason = (
-                    "prompt_injection_redirect"
-                    if injection
-                    else ("vague_or_short_answer" if vague else "scorer_requested_probe")
-                )
+                reason = "prompt_injection_redirect" if injection else "vague_or_short_answer"
                 return StageDecision(
                     stage=self.stage,
                     topic=self.current_topic,
@@ -120,6 +151,7 @@ class InterviewStateMachine:
                     coaching_hint=scorer_hint,
                     rambling_detected=rambling,
                     prompt_injection_detected=injection,
+                    followup_number=self.followups_on_current_topic,
                 )
 
             # Advance to next core question, or move to WRAP_UP if all topics are done
@@ -133,7 +165,6 @@ class InterviewStateMachine:
                     topic=self.current_topic,
                     question_index=self.question_index,
                     reason="next_core_question",
-                    coaching_hint=scorer_hint,
                     rambling_detected=rambling,
                     prompt_injection_detected=injection,
                 )
@@ -144,7 +175,6 @@ class InterviewStateMachine:
                 topic="Wrap-Up",
                 question_index=self.question_index,
                 reason="all_topics_covered",
-                coaching_hint=scorer_hint,
                 rambling_detected=rambling,
                 prompt_injection_detected=injection,
                 should_emit_scorecard=True,
@@ -157,7 +187,6 @@ class InterviewStateMachine:
             topic="Wrap-Up",
             question_index=self.question_index,
             reason="interview_complete",
-            coaching_hint=scorer_hint,
             rambling_detected=rambling,
             prompt_injection_detected=injection,
             should_emit_scorecard=True,
