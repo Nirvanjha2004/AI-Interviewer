@@ -100,7 +100,8 @@ There was a second mistake: we waited only 80ms for the answer, so sometimes eve
 
 - [x] Misheard technical words (item 8), except "gRPC" and "Nginx"
 - [x] Half an answer lost when Deepgram stalls (item 10)
-- [ ] A pause to think ends the turn (item 11)
+- [x] A pause to think ends the turn (item 11), if the text stops on a word like "for" or "and"
+- [ ] A quiet speaker may not be heard at all (item 3)
 - [ ] Slow first audio (item 9)
 - [x] Deepgram idle disconnect (item 6)
 - [ ] Rest of the noise problem (item 3)
@@ -167,6 +168,19 @@ After 2 seconds the screen shows "Still listening…", so the user does not thin
 
 **We do not know why it gets stuck.** It could be our internet, the route, Deepgram's servers or the model. From outside they all look the same: the message comes late.
 
-## Not fixed yet: a pause to think
+## A pause to think
 
-If you say "I used Redis for", think for a second and then say "caching", we decide after 0.6 seconds that you are done. The AI starts to answer, and "caching" becomes a second answer. The 6 second wait does not help here: that wait is for Deepgram, not for the user. See item 11 in the follow-ups.
+**The problem:** you say "I used Redis for", think for a second and then say "caching". After 0.6 seconds we decided you were done, so the AI started to answer and "caching" became a second answer.
+
+**The fix:** we look at the last word.
+
+| You said | Looks | We wait for |
+|---|---|---|
+| "I used Redis **for**" | Unfinished | 2 seconds of silence |
+| "I used Redis for caching." | Finished | 0.6 seconds, as before |
+
+If you carry on in time, both parts become one answer. If not, the AI gets what you said.
+
+**What it cannot do:** "I used Redis" and then a pause looks finished, so the AI will still jump in.
+
+This is a different wait from the 6 seconds above. That one is for Deepgram to finish typing. This one is for you to finish thinking.

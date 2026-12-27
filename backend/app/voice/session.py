@@ -33,6 +33,7 @@ from app.voice.protocol import (
 )
 from app.voice.stt_base import StreamingSTT
 from app.voice.tts_base import StreamingTTS
+from app.voice.turn_end import looks_unfinished
 from app.voice.vad import VADEventType, VoiceActivityDetector
 
 if TYPE_CHECKING:
@@ -51,6 +52,9 @@ PREROLL_ONSET_CHUNKS = 5
 EARLY_ANSWER_S = 1.0
 # After this long without the full transcript, tell the user we are still working on it.
 STILL_LISTENING_AFTER_S = 2.0
+# Shortest wait for the rest of a sentence. Audio that queued up while we waited for the
+# transcript is read in this time, so speech in it is noticed.
+MIN_HOLD_S = 0.3
 
 
 class VoiceSession:
@@ -72,6 +76,7 @@ class VoiceSession:
         on_wrap_up: Optional[WrapUpHook] = None,
         clock: Callable[[], float] = time.monotonic,
         interrupt_decision_ms: int = 1300,
+        unfinished_wait_ms: int = 2000,
     ) -> None:
         self.session_id = session_id or str(uuid.uuid4())
         self._emit = emit
@@ -105,6 +110,10 @@ class VoiceSession:
         self._interrupt_decision_s = interrupt_decision_ms / 1000
         self._resume_timer: Optional[asyncio.Task] = None
         self._listening_turn_id: int = 0
+        # The first part of an answer that stopped mid-sentence, waiting for the rest.
+        self._held_text: str = ""
+        self._hold_timer: Optional[asyncio.Task] = None
+        self._unfinished_wait_s = unfinished_wait_ms / 1000
         self._bg_tasks: Set[asyncio.Task] = set()
         self._last_question_asked: str = ""
         self._scorecard_emitted: bool = False
@@ -123,6 +132,8 @@ class VoiceSession:
             self.vad.reset()
             self._preroll.clear()
             self._undecided = False  # if the reply is paused, the timer resumes it
+            if self._held_text and self._hold_timer is None:
+                self._start_hold_timer(MIN_HOLD_S)  # the rest will not come
 
     async def start_opening_greeting(self) -> None:
         """Emit the initial INTRO stage, then speak the greeting in the background.
@@ -174,6 +185,7 @@ class VoiceSession:
 
         if VADEventType.SPEECH_START in events:
             self._listening_turn_id = self.current_turn_id + 1
+            self._stop_hold_timer()
             self.stt.start_turn()
             await self._emit(VADStatusEvent(speaking=True).model_dump())
 
@@ -188,7 +200,9 @@ class VoiceSession:
             await self._report_stt_status()
             if partial:
                 await self._emit(
-                    STTPartialEvent(turn_id=self._listening_turn_id, text=partial).model_dump()
+                    STTPartialEvent(
+                        turn_id=self._listening_turn_id, text=self._with_held(partial)
+                    ).model_dump()
                 )
                 if self._undecided and self._takes_the_floor(partial):
                     await self._confirm_interruption()
@@ -199,19 +213,57 @@ class VoiceSession:
             self.latency.mark_user_speech_ended(
                 turn_id, silence_ms=self.vad.end_of_turn_silence_ms
             )
+            ended_at = time.monotonic()
             final_text = (await self._final_transcript()).strip()
             await self._report_stt_status()
-            self.latency.mark_stt_final(turn_id)
             if self._undecided:
                 if not self._takes_the_floor(final_text):
                     self._undecided = False
                     await self._resume_reply()
                     return
                 await self._confirm_interruption()
-            self._next_turn_id()
-            if final_text:
-                await self._emit(STTFinalEvent(turn_id=turn_id, text=final_text).model_dump())
-                await self._start_ai_response(turn_id, final_text)
+            if looks_unfinished(final_text) and not self.is_ai_speaking:
+                self._held_text = self._with_held(final_text)
+                await self._emit(
+                    STTPartialEvent(turn_id=turn_id, text=self._held_text).model_dump()
+                )
+                quiet_s = self.vad.end_of_turn_silence_ms / 1000 + time.monotonic() - ended_at
+                self._start_hold_timer(max(MIN_HOLD_S, self._unfinished_wait_s - quiet_s))
+                return
+            await self._deliver_answer(final_text)
+
+    async def _deliver_answer(self, text: str) -> None:
+        """The candidate's turn is over: hand it, with any held first part, to the AI."""
+        self._stop_hold_timer()
+        text, self._held_text = self._with_held(text), ""
+        turn_id = self._next_turn_id()
+        self.latency.mark_stt_final(turn_id)
+        if text:
+            await self._emit(STTFinalEvent(turn_id=turn_id, text=text).model_dump())
+            await self._start_ai_response(turn_id, text)
+
+    def _with_held(self, text: str) -> str:
+        return f"{self._held_text} {text}".strip()
+
+    def _start_hold_timer(self, wait_s: float) -> None:
+        self._stop_hold_timer()
+        self._hold_timer = asyncio.create_task(self._deliver_after(wait_s))
+
+    def _stop_hold_timer(self) -> None:
+        if self._hold_timer is not None:
+            self._hold_timer.cancel()
+            self._hold_timer = None
+
+    async def _deliver_after(self, wait_s: float) -> None:
+        """Nothing followed the unfinished sentence, so answer what we have."""
+        await asyncio.sleep(wait_s)
+        while self.vad.hears_voice:  # they may be carrying on; speech start cancels this timer
+            await asyncio.sleep(0.05)
+        self._hold_timer = None  # from here on new speech must not cancel us
+        try:
+            await self._deliver_answer("")
+        except Exception:  # noqa: BLE001 - usually the browser has gone away
+            logging.getLogger(__name__).warning("Held answer was not delivered", exc_info=True)
 
     async def handle_text_input(self, text: str) -> None:
         """Allow typed/dev input through the exact same LLM -> Streaming TTS -> Barge-In pipe."""
@@ -221,11 +273,8 @@ class VoiceSession:
         if self.is_ai_speaking:
             await self.cancel_active_response(reason="new_input")
 
-        turn_id = self._next_turn_id()
-        self.latency.mark_user_speech_ended(turn_id)
-        self.latency.mark_stt_final(turn_id)
-        await self._emit(STTFinalEvent(turn_id=turn_id, text=cleaned).model_dump())
-        await self._start_ai_response(turn_id, cleaned)
+        self.latency.mark_user_speech_ended(self.current_turn_id + 1)
+        await self._deliver_answer(cleaned)
 
     async def _final_transcript(self) -> str:
         task = asyncio.create_task(self.stt.finalize())
@@ -358,6 +407,7 @@ class VoiceSession:
             logging.getLogger(__name__).exception("Partial-session memory ingestion failed")
 
     async def close(self, drain_timeout: float = 10.0) -> None:
+        self._stop_hold_timer()
         self._stop_resume_timer()
         task = self._active_response_task
         if task and not task.done():

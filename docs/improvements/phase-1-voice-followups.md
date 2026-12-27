@@ -1,6 +1,6 @@
 # Phase 1 Voice Loop: known gaps, why they happen, and proposed fixes
 
-**Status:** Items 1, 2, 4, 5, 6, 7 and 10 fixed with TDD (Dec 2026) · items 3 and 8 partly fixed · items 9 and 11 open · **Found in:** Phase 1 review, Dec 2026 · Related: [Phase 1 plan, section 6](../phases/phase-1-voice-loop/plan.md)
+**Status:** Items 1, 2, 4, 5, 6, 7 and 10 fixed with TDD (Dec 2026) · items 3, 8 and 11 partly fixed · item 9 open · **Found in:** Phase 1 review, Dec 2026 · Related: [Phase 1 plan, section 6](../phases/phase-1-voice-loop/plan.md)
 
 Ordered by priority. For fixed items, "What the user sees" and "Why it happens" describe the behaviour **before** the fix. The main case of each item was reproduced with a throwaway script driving `VoiceSession` / `VoiceActivityDetector` with mock providers and synthetic audio. The greeting part of item 1 comes from reading the code. Items 7-10 were found later with the real Deepgram service and synthetic speech. Nothing was tested with a real mic.
 
@@ -8,7 +8,7 @@ Ordered by priority. For fixed items, "What the user sees" and "Why it happens" 
 |---|---|---|---|
 | 1 | Barge-in is missed while the browser is still playing | 2.72s of audio sent in 4ms; interrupting right after produced no `audio.clear` | Fixed |
 | 2 | Start of each utterance never reaches STT | Of the first 10 voiced chunks, STT received 1 | Fixed |
-| 3 | Any loud sound counts as speech | White noise triggered `SPEECH_START` | Partly fixed by item 4 |
+| 3 | Any loud sound counts as speech | White noise triggered `SPEECH_START` | Partly fixed by item 4; quiet speakers can go unheard, see "What is left" |
 | 4 | "yeah" / "hmm" stops the AI | A "yeah" utterance during a reply triggered `audio.clear` | Fixed (live STT only) |
 | 5 | TTFA leaves out the end-of-turn wait | TTFA reported 0.44ms, although 600ms of silence had to pass first | Fixed |
 | 6 | Live STT disconnects after about 10s without speech | With a fake Deepgram that closes when idle, the next speech closed the user's call too | Fixed |
@@ -16,7 +16,7 @@ Ordered by priority. For fixed items, "What the user sees" and "Why it happens" 
 | 8 | Technical words are misheard (live STT) | Real Deepgram: "Redis" became "Rides", "release" or "reduce" | Partly fixed (nova-3 + key terms) |
 | 9 | The first sound of a live reply is slow | Real Deepgram TTS: about 0.9-1.2s to first audio | Open |
 | 10 | Half an answer is lost if Deepgram stalls | 8 of 32 live runs, in two bad moments: results came about 5s late, and we waited only 2s | Fixed |
-| 11 | Thinking for more than 0.6s ends the turn | From reading the code: "I used Redis for… (pause)" is sent as a full answer | Open |
+| 11 | Thinking for more than 0.6s ends the turn | From reading the code: "I used Redis for… (pause)" is sent as a full answer | Mostly fixed (word check) |
 
 ## How we fix these: test-driven development
 
@@ -255,17 +255,33 @@ This is a small sample. Try it with real voices and accents before deciding.
 
 **Why it happens:** the turn ends after 600ms of silence, whatever the words were. Deepgram's `is_final` does not help. It means "this text will not change", not "the user is done".
 
-**Options:**
+**Fix (done):** look at the last word (`backend/app/voice/turn_end.py`).
 
-1. Wait 1.5s for everyone. Simple, but every reply gets about 1s slower.
-2. Look at the words: if the text ends like an unfinished sentence ("for", "and", "because"), wait up to 2s. Suggested first step. It cannot catch "I used Redis" followed by a pause.
-3. Use a model made for detecting the end of a turn, such as Deepgram Flux. Biggest change; not tested.
+- If the text stops on a word like "for", "and", "because" or "the", hold it until there have been 2 seconds of silence (`UNFINISHED_WAIT_MS`).
+- If the user carries on, both parts become one answer. If not, we send what we have.
+- Other sentences are answered as fast as before.
+- Noise, muting or typing during the wait does not lose the first part.
+
+**TDD:** `backend/tests/test_unfinished_answers.py`.
+
+**Live check:** 3 sentences, 2 synthetic voices, volume raised, pauses in the middle:
+
+| Pause | Joined into one answer |
+|---|---|
+| 0.4s | 6 of 6 |
+| 1.0s | 5 of 6 |
+| 1.5s | 5 of 6 |
+| 2.5s | 0 of 6, as expected |
+
+Both misses had one cause: "I moved the" was heard as "I moved that." with a full stop.
+
+**Limits:** it cannot catch "I used Redis" followed by a pause, because that already looks complete. The word list is English only. Other options we did not take: a longer wait for everyone (slower replies), or a model made for detecting the end of a turn, such as Deepgram Flux (biggest change, not tested).
 
 ## What is left
 
-1. **Item 11**, because people pause to think in interviews.
+1. **Item 3**, the two steps above. It is now more than a theory: in live tests two short clips of a quieter synthetic voice (loudest chunk 0.07, against 0.20 for the other voice) never counted as speech. Nothing was sent to Deepgram, so the whole answer was lost. The threshold is 0.02, but quiet moments between syllables restart the 200ms count.
 2. **Item 9**.
-3. **Item 3**, the two steps above.
+3. **Item 10**: one later live run had a result about 6 seconds late, so 6 seconds is not always enough.
 4. **Item 8**: check "gRPC" and "Nginx" with a real voice.
 
 ## Before calling this verified

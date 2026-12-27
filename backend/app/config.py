@@ -48,6 +48,8 @@ class Settings(BaseSettings):
     vad_end_of_turn_silence_ms: int = 600
     # How long the AI stays paused while we wait for words that prove a real interruption
     interrupt_decision_ms: int = 1300
+    # Total silence that ends a turn when the text stops mid-sentence ("I used Redis for")
+    unfinished_wait_ms: int = 2000
 
     # CORS for local frontend dev server
     frontend_origin: str = "http://localhost:3000"

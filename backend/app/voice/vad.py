@@ -43,6 +43,11 @@ class VoiceActivityDetector:
         self._consecutive_speech_chunks: int = 0
         self._consecutive_silence_chunks: int = 0
 
+    @property
+    def hears_voice(self) -> bool:
+        """The last chunk was loud, even if it is too early to call it speech."""
+        return self._consecutive_speech_chunks > 0
+
     @staticmethod
     def compute_rms(pcm_bytes: bytes) -> float:
         """Compute normalized RMS loudness in [0.0, 1.0] for 16-bit signed PCM audio."""
