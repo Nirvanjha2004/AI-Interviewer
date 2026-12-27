@@ -1,10 +1,15 @@
 import React, { useEffect, useRef, useState } from "react";
 import { GatewayTelemetryBar } from "./components/GatewayTelemetryBar";
-import { LiveScoreDrawer } from "./components/LiveScoreDrawer";
+import { CoachPanel, ReportCard } from "./components/LiveScoreDrawer";
+import { MemoryProfilePanel } from "./components/MemoryProfilePanel";
+import { CallbackMark } from "./components/CallbackMark";
+import { AuthDialog } from "./components/AuthDialog";
+import { AuthUser, fetchMe, logout, tokenStore } from "./lib/auth";
+import { AiState, RoomStage } from "./components/RoomStage";
 import { SetupForm } from "./components/SetupForm";
 import { StageProgressBar } from "./components/StageProgressBar";
 import { MicAudioCapture } from "./lib/audioCapture";
-import { StreamingAudioPlayer } from "./lib/audioPlayer";
+import { PlaybackMarker, StreamingAudioPlayer } from "./lib/audioPlayer";
 import {
   buildInterviewWsUrl,
   FinalScorecard,
@@ -13,7 +18,9 @@ import {
   LLMCallTelemetry,
   TurnEvaluation,
 } from "./lib/interviewApi";
-import { InterviewWSClient, ServerEvent } from "./lib/wsClient";
+import { ConnState, InterviewWSClient, ServerEvent } from "./lib/wsClient";
+import { checkBackend, describeMicError, describeResponseTime } from "./lib/status";
+import { InterviewHistory } from "./components/InterviewHistory";
 
 interface TranscriptTurn {
   id: string;
@@ -28,6 +35,7 @@ interface LastMetrics {
   llmMs: number;
   ttsMs: number;
   ttfaMs: number;
+  perceivedMs: number | null;
 }
 
 const API_BASE_URL =
@@ -36,10 +44,54 @@ const WS_BASE_URL =
   import.meta.env.VITE_WS_URL ?? "ws://localhost:8000/ws/interview";
 
 export default function App() {
-  const [connState, setConnState] = useState<
-    "disconnected" | "connecting" | "connected" | "error"
-  >("disconnected");
+  const [token, setToken] = useState<string | null>(() => tokenStore.get());
+  const [user, setUser] = useState<AuthUser | null>(null);
+  const [authOpen, setAuthOpen] = useState<null | "login" | "signup">(null);
+  const [backendUp, setBackendUp] = useState(true);
+
+  useEffect(() => {
+    let alive = true;
+    void fetchMe(API_BASE_URL, token).then((me) => {
+      if (!alive) return;
+      setUser(me);
+      if (token && !me) {
+        tokenStore.clear(); // expired or revoked
+        setToken(null);
+      }
+    });
+    return () => {
+      alive = false;
+    };
+  }, [token]);
+
+  // Error state: poll /health so a stopped backend shows a banner instead of silent failures.
+  useEffect(() => {
+    let alive = true;
+    const probe = async () => {
+      const up = await checkBackend(API_BASE_URL);
+      if (alive) setBackendUp(up);
+    };
+    void probe();
+    const id = window.setInterval(probe, backendUp ? 15000 : 4000);
+    return () => {
+      alive = false;
+      window.clearInterval(id);
+    };
+  }, [backendUp]);
+
+  const signOut = async () => {
+    if (token) await logout(API_BASE_URL, token).catch(() => undefined);
+    tokenStore.clear();
+    setToken(null);
+    setUser(null);
+  };
+
+  const [connState, setConnState] = useState<ConnState>("disconnected");
+  const [historyKey, setHistoryKey] = useState(0);
   const [muted, setMuted] = useState(false);
+  const [aiState, setAiState] = useState<AiState>("idle");
+  const [startedAt, setStartedAt] = useState<number | null>(null);
+  const speakingTimer = useRef<number | null>(null);
   const [vadSpeaking, setVadSpeaking] = useState(false);
   const [micLevel, setMicLevel] = useState(0);
   const [partialCaption, setPartialCaption] = useState("");
@@ -48,6 +100,8 @@ export default function App() {
   const [bargeInCount, setBargeInCount] = useState(0);
   const [devText, setDevText] = useState("");
   const [micError, setMicError] = useState<string | null>(null);
+  const [sttDown, setSttDown] = useState(false);
+  const [stillListening, setStillListening] = useState(false);
 
   // Phase 2 Multi-Agent Brain state
   const [plan, setPlan] = useState<InterviewPlan | null>(null);
@@ -65,13 +119,23 @@ export default function App() {
   const [evaluations, setEvaluations] = useState<TurnEvaluation[]>([]);
   const [scorecard, setScorecard] = useState<FinalScorecard | null>(null);
   const [llmCalls, setLlmCalls] = useState<LLMCallTelemetry[]>([]);
+  // Phase 4: bumped when the server reports a notebook update so the panel reloads
+  const [memoryRefreshKey, setMemoryRefreshKey] = useState(0);
 
   const wsRef = useRef<InterviewWSClient | null>(null);
   const micRef = useRef<MicAudioCapture | null>(null);
   const playerRef = useRef<StreamingAudioPlayer | null>(null);
 
+  // The orb shows what the AI is doing. Speaking falls back to idle shortly after the last audio/text.
+  const markSpeaking = () => {
+    setAiState("speaking");
+    if (speakingTimer.current) window.clearTimeout(speakingTimer.current);
+    speakingTimer.current = window.setTimeout(() => setAiState("idle"), 900);
+  };
+
   useEffect(() => {
     return () => {
+      if (speakingTimer.current) window.clearTimeout(speakingTimer.current);
       micRef.current?.stop();
       wsRef.current?.disconnect();
       playerRef.current?.dispose();
@@ -82,6 +146,7 @@ export default function App() {
     switch (ev.type) {
       case "vad.status":
         setVadSpeaking(ev.speaking);
+        if (ev.speaking) setAiState("listening");
         if (!ev.speaking) {
           setPartialCaption("");
         }
@@ -93,13 +158,23 @@ export default function App() {
 
       case "stt.final":
         setPartialCaption("");
+        setAiState("thinking");
         setTurns((prev) => [
           ...prev,
           { id: `u-${ev.turn_id}`, role: "user", turnId: ev.turn_id, text: ev.text },
         ]);
         break;
 
+      case "stt.status":
+        setSttDown(!ev.available);
+        break;
+
+      case "stt.waiting":
+        setStillListening(ev.waiting);
+        break;
+
       case "ai.text_delta":
+        markSpeaking();
         setTurns((prev) => {
           const aiId = `a-${ev.turn_id}`;
           const existing = prev.find((t) => t.id === aiId);
@@ -116,7 +191,8 @@ export default function App() {
         break;
 
       case "audio.chunk":
-        playerRef.current?.enqueueChunk(ev.turn_id, ev.pcm_b64, ev.sample_rate);
+        markSpeaking();
+        playerRef.current?.enqueueChunk(ev.turn_id, ev.pcm_b64, ev.sample_rate, ev.seq);
         break;
 
       case "audio.clear":
@@ -126,6 +202,15 @@ export default function App() {
         }
         break;
 
+      case "audio.pause":
+        playerRef.current?.pauseTurn(ev.turn_id);
+        break;
+
+      case "audio.resume":
+        playerRef.current?.resumeTurn(ev.turn_id);
+        markSpeaking();
+        break;
+
       case "metrics.turn":
         setMetrics({
           turnId: ev.turn_id,
@@ -133,6 +218,7 @@ export default function App() {
           llmMs: ev.llm_ttft_ms,
           ttsMs: ev.tts_ttfa_ms,
           ttfaMs: ev.ttfa_ms,
+          perceivedMs: ev.perceived_ms ?? null,
         });
         break;
 
@@ -157,6 +243,11 @@ export default function App() {
         setLlmCalls((prev) => [...prev, ev.record]);
         break;
 
+      case "memory.updated":
+        setMemoryRefreshKey((k) => k + 1);
+        setHistoryKey((k) => k + 1);
+        break;
+
       default:
         break;
     }
@@ -170,8 +261,16 @@ export default function App() {
     setLlmCalls([]);
     setBargeInCount(0);
     setMetrics(null);
+    setSttDown(false);
+    setStillListening(false);
+    setStartedAt(Date.now());
+    setAiState("idle");
 
-    playerRef.current = new StreamingAudioPlayer();
+    const marker = new PlaybackMarker(100);
+    playerRef.current = new StreamingAudioPlayer((turnId, seq) => {
+      const mark = marker.played(turnId, seq, performance.now());
+      if (mark) wsRef.current?.sendPlaybackMark(mark.turnId, mark.seq);
+    });
     const wsUrl = buildInterviewWsUrl(WS_BASE_URL, plan ? plan.plan_id : null);
     const client = new InterviewWSClient(wsUrl, handleServerEvent, setConnState);
     wsRef.current = client;
@@ -184,14 +283,13 @@ export default function App() {
         (pcm) => client.sendAudioChunk(pcm),
         (rms) => setMicLevel(Math.min(1, rms * 5))
       );
-    } catch {
-      setMicError(
-        "Microphone permission unavailable — you can still test the live Multi-Agent Voice Loop using the quick-test bar below."
-      );
+    } catch (err) {
+      setMicError(describeMicError(err));
     }
   };
 
   const endCall = () => {
+    setConnState("disconnected");
     micRef.current?.stop();
     micRef.current = null;
     wsRef.current?.disconnect();
@@ -202,6 +300,10 @@ export default function App() {
     setMicLevel(0);
     setPartialCaption("");
     setMuted(false);
+    setAiState("idle");
+    setStartedAt(null);
+    setSttDown(false);
+    setStillListening(false);
   };
 
   const toggleMute = () => {
@@ -219,158 +321,220 @@ export default function App() {
   };
 
   const isConnected = connState === "connected";
+  const responseTime = describeResponseTime(metrics);
+
+  const lastAi = [...turns].reverse().find((t) => t.role === "ai");
+  const scrollTo = (id: string) => document.getElementById(id)?.scrollIntoView({ behavior: "smooth" });
 
   return (
-    <main className="studio-shell">
-      <header className="studio-header">
-        <div className="studio-title">
-          <h1>Voice Mock Interviewer — Phase 3</h1>
-          <p>
-            Live Voice Loop · Multi-Agent Brain · LLM Gateway (Pooling,
-            Fallback & Cost Ledger)
-          </p>
+    <div className="site">
+      <nav className="nav" aria-label="Main">
+        <a className="logo" href="#top">
+          <CallbackMark size={34} />
+          Callback
+        </a>
+        <div className="nav-links">
+          <a href="#prepare">Prepare</a>
+          <a href="#perform">Practice</a>
+          <a href="#review">Review</a>
+          <a href="#notebook">Notebook</a>
         </div>
-
-        <div className="metrics-strip">
-          <span className={`badge ${isConnected ? "live" : ""}`}>
-            {connState.toUpperCase()}
+        <div className="nav-right">
+          <span className={`conn ${isConnected ? "on" : ""}`} title="Connection">
+            <span className="dot" />
+            {isConnected ? "Live" : connState === "connecting" ? "Connecting" : "Offline"}
           </span>
-          <span className="badge fast">
-            TTFA:{" "}
-            {metrics
-              ? `${Math.round(metrics.ttfaMs)}ms (STT ${Math.round(
-                  metrics.sttMs
-                )} · LLM ${Math.round(metrics.llmMs)} · TTS ${Math.round(
-                  metrics.ttsMs
-                )})`
-              : "—"}
+          <span className="conn" title={responseTime.title}>
+            {responseTime.label}
           </span>
-          {bargeInCount > 0 && (
-            <span className="badge barge">Barge-Ins: {bargeInCount}</span>
+          {bargeInCount > 0 && <span className="conn warn">Interrupts {bargeInCount}</span>}
+          {user ? (
+            <span className="user-chip" title={user.email}>
+              {user.email.split("@")[0]}
+              <button type="button" className="link-btn" onClick={() => void signOut()}>
+                Log out
+              </button>
+            </span>
+          ) : (
+            <button type="button" className="btn-line sm" onClick={() => setAuthOpen("login")}>
+              Log in
+            </button>
           )}
+          <button className="btn-ink sm" onClick={() => scrollTo(plan ? "perform" : "prepare")}>
+            {plan ? "Go to room" : "Start practice"}
+          </button>
         </div>
+      </nav>
+
+      {!backendUp && (
+        <div className="status-banner" role="alert">
+          Can't reach the Callback server at {API_BASE_URL}. Is the backend running?
+          <button type="button" className="link-btn" onClick={() => void checkBackend(API_BASE_URL).then(setBackendUp)}>
+            Try again
+          </button>
+        </div>
+      )}
+      {isConnected && sttDown && (
+        <div className="status-banner" role="alert">
+          We can't hear you right now. Type your answer while we try to reconnect.
+        </div>
+      )}
+      {connState === "lost" && (
+        <div className="status-banner" role="alert">
+          The call dropped. Reconnect to start a fresh call with the same prep sheet.
+          <button
+            type="button"
+            className="link-btn"
+            onClick={() => {
+              endCall();
+              void startCall();
+            }}
+          >
+            Reconnect
+          </button>
+          <button type="button" className="link-btn" onClick={endCall}>
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      <header className="hero" id="top">
+        <p className="kicker">Voice mock interviews · resume-grounded · remembers your gaps</p>
+        <h1>
+          Rehearse now. <em>Get the callback.</em>
+        </h1>
+        <p className="lede">
+          An AI interviewer that reads your resume, asks the follow-up you were hoping to avoid,
+          grades you quietly in the background and remembers what to drill next time.
+        </p>
+        <div className="hero-cta">
+          <button className="btn-ink lg" onClick={() => scrollTo("prepare")}>
+            Start a mock interview
+          </button>
+          <button className="btn-line lg" onClick={() => scrollTo("perform")}>
+            See the room
+          </button>
+        </div>
+        <ul className="hero-meta">
+          <li>Voice, with barge-in</li>
+          <li>Live rubric scoring</li>
+          <li>Prompt-injection guard</li>
+          <li>Private coaching notebook</li>
+        </ul>
       </header>
 
-      <SetupForm
-        apiBaseUrl={API_BASE_URL}
-        plan={plan}
-        disabled={isConnected}
-        onPlanReady={setPlan}
-      />
+      <section className="section" id="prepare">
+        <p className="kicker left">01 · Prepare</p>
+        <h2 className="display">Start from your story.</h2>
+        <SetupForm
+          apiBaseUrl={API_BASE_URL}
+          token={token}
+          plan={plan}
+          disabled={isConnected}
+          compact={isConnected}
+          onPlanReady={(p) => {
+            setPlan(p);
+            window.setTimeout(() => scrollTo("perform"), 250);
+          }}
+        />
+        {plan?.coaching_note && (
+          <p className="memory-note" role="note">
+            <strong>Welcome back.</strong> {plan.coaching_note}
+          </p>
+        )}
+      </section>
 
-      <GatewayTelemetryBar apiBaseUrl={API_BASE_URL} calls={llmCalls} />
-
-      {plan && (
-        <StageProgressBar
+      <section className="section" id="perform">
+        <p className="kicker left">02 · Perform</p>
+        <h2 className="display">A moment of pressure, on demand.</h2>
+        <RoomStage
+          connState={connState}
+          roleTitle={plan ? plan.role_title : null}
           stage={stageInfo.stage}
           topic={stageInfo.topic}
           questionIndex={stageInfo.questionIndex}
-          totalQuestions={
-            stageInfo.totalQuestions || plan.core_questions.length
-          }
+          totalQuestions={stageInfo.totalQuestions || plan?.core_questions.length || 0}
+          aiState={vadSpeaking ? "listening" : aiState}
+          stillListening={stillListening}
+          micLevel={micLevel}
+          muted={muted}
+          aiCaption={lastAi?.text ?? ""}
+          turns={turns}
+          partialCaption={partialCaption}
+          startedAt={startedAt}
+          hasPlan={Boolean(plan)}
+          micError={micError}
+          devText={devText}
+          onDevText={setDevText}
+          onSend={sendQuickText}
+          onStart={startCall}
+          onEnd={endCall}
+          onToggleMute={toggleMute}
         />
-      )}
+      </section>
 
-      <section className="control-card">
-        <div className="mic-status">
-          <div className={`vad-orb ${vadSpeaking ? "speaking" : ""}`}>
-            {vadSpeaking ? "LIVE" : "IDLE"}
-          </div>
-          <div>
-            <strong>
-              {vadSpeaking
-                ? "Server VAD hears your voice"
-                : isConnected
-                ? "Listening for speech..."
-                : plan
-                ? `Prep Sheet ready for ${plan.role_title}`
-                : "Generate a Prep Sheet above (or start a freeform voice test)"}
-            </strong>
-            <div className="meter-track" aria-label="Microphone volume meter">
-              <div
-                className="meter-fill"
-                style={{ width: `${Math.round(micLevel * 100)}%` }}
+      <section className="section band" id="review">
+        <div className="band-inner">
+          <p className="kicker left">03 · Review</p>
+          <h2 className="display">Know exactly what to fix.</h2>
+          <div className="review-grid">
+            <div className="review-main">
+              {scorecard ? (
+                <ReportCard scorecard={scorecard} />
+              ) : (
+                <section className="card report placeholder">
+                  <p className="kicker left">Your debrief</p>
+                  <p className="placeholder-text">
+                    Finish an interview and your score, verdict and the three things to work on next
+                    land here.
+                  </p>
+                </section>
+              )}
+              <CoachPanel evaluations={evaluations} />
+            </div>
+            <div className="review-side">
+              <StageProgressBar
+                stage={stageInfo.stage}
+                topic={stageInfo.topic}
+                questionIndex={stageInfo.questionIndex}
+                totalQuestions={stageInfo.totalQuestions || plan?.core_questions.length || 0}
               />
+              <InterviewHistory apiBaseUrl={API_BASE_URL} token={user ? token : null} refreshKey={historyKey} />
+              <div id="notebook">
+                <MemoryProfilePanel
+                  apiBaseUrl={API_BASE_URL}
+                  token={user ? token : null}
+                  onLoginClick={() => setAuthOpen("signup")}
+                  refreshKey={memoryRefreshKey}
+                />
+              </div>
+              <GatewayTelemetryBar apiBaseUrl={API_BASE_URL} calls={llmCalls} />
             </div>
           </div>
         </div>
-
-        <div className="btn-group">
-          {!isConnected ? (
-            <button
-              className="btn-primary"
-              onClick={startCall}
-              disabled={connState === "connecting"}
-            >
-              {connState === "connecting"
-                ? "Connecting..."
-                : plan
-                ? "Start Grounded Interview"
-                : "Start Freeform Call"}
-            </button>
-          ) : (
-            <>
-              <button className="btn-secondary" onClick={toggleMute}>
-                {muted ? "Unmute Mic" : "Mute Mic"}
-              </button>
-              <button className="btn-danger" onClick={endCall}>
-                End Call
-              </button>
-            </>
-          )}
-        </div>
       </section>
 
-      {micError && (
-        <p style={{ color: "#b45309", fontSize: "0.88rem" }}>{micError}</p>
-      )}
-
-      <section className="transcript-card" aria-label="Live conversation transcript">
-        {turns.length === 0 && !partialCaption && (
-          <p style={{ color: "#64748b", fontSize: "0.92rem" }}>
-            Load a sample Resume & JD (or upload your own), click{" "}
-            <strong>Generate Interview Prep Sheet</strong>, then start the call
-            to experience the 4-stage mock interview with background scoring.
-          </p>
-        )}
-
-        {turns.map((turn) => (
-          <div key={turn.id} className={`turn-bubble ${turn.role}`}>
-            <div className="turn-meta">
-              {turn.role === "user" ? "You" : "AI Interviewer"} · Turn #{turn.turnId}
-            </div>
-            <div>{turn.text}</div>
-          </div>
-        ))}
-
-        {partialCaption && (
-          <div className="turn-bubble partial">
-            <div className="turn-meta">Live Captions (Speaking...)</div>
-            <div>{partialCaption}</div>
-          </div>
-        )}
-      </section>
-
-      <form className="dev-input-row" onSubmit={sendQuickText}>
-        <input
-          type="text"
-          placeholder="Optional quick-test: type an answer while connected (try a vague 5-word answer to trigger Follow-Up!)..."
-          value={devText}
-          onChange={(e) => setDevText(e.target.value)}
-          disabled={!isConnected}
+      {authOpen && (
+        <AuthDialog
+          apiBaseUrl={API_BASE_URL}
+          initialMode={authOpen}
+          onClose={() => setAuthOpen(null)}
+          onAuthed={(session) => {
+            tokenStore.set(session.token);
+            setToken(session.token);
+            setUser(session.user);
+            setAuthOpen(null);
+          }}
         />
-        <button
-          type="submit"
-          className="btn-secondary"
-          disabled={!isConnected || !devText.trim()}
-        >
-          Send Turn
-        </button>
-      </form>
-
-      {(plan || evaluations.length > 0 || scorecard) && (
-        <LiveScoreDrawer evaluations={evaluations} scorecard={scorecard} />
       )}
-    </main>
+
+      <footer className="footer">
+        <span className="logo">
+          <CallbackMark size={24} />
+          Callback
+        </span>
+        <span>Practice locally. Your notebook stays yours.</span>
+      </footer>
+    </div>
   );
 }

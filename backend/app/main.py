@@ -3,13 +3,17 @@ from __future__ import annotations
 import json
 import logging
 from contextlib import asynccontextmanager
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Sequence
 
-from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile, WebSocket, WebSocketDisconnect
+import re
+
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, field_validator
 
 from app.agents.interviewer import InterviewerAgent
+from app.auth.store import AuthError, AuthStore, User
 from app.agents.schemas import InterviewPlan
 from app.agents.scorer import ScorerAgent
 from app.agents.state_machine import InterviewStateMachine
@@ -22,6 +26,11 @@ from app.gateway.providers.base import LLMProvider
 from app.gateway.providers.mock_llm import MockLLMProvider
 from app.gateway.providers.openai_compat import OpenAICompatProvider
 from app.gateway.router import LLMGateway
+from app.history.store import HistoryStore
+from app.memory.reconciler import LLMMemoryJudge
+from app.memory.schemas import MemoryAuditEntry, MemoryOp
+from app.memory.service import MemoryService
+from app.memory.store import MemoryStore
 from app.voice.llm_base import MockStreamingLLM, OpenAICompatStreamingLLM, StreamingLLM
 from app.voice.protocol import SessionReadyEvent, parse_client_message
 from app.voice.session import VoiceSession
@@ -41,6 +50,36 @@ class ChaosConfigRequest(BaseModel):
     primary_outage: bool
 
 
+_WHITESPACE_RE = re.compile(r"\s+")
+_CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+
+
+def clean_user_text(value: Optional[str]) -> Optional[str]:
+    """Single line, no control characters. Edited topics end up in the interviewer prompt."""
+    if value is None:
+        return None
+    return _WHITESPACE_RE.sub(" ", _CONTROL_RE.sub("", value)).strip()
+
+
+class MemoryEditRequest(BaseModel):
+    topic: Optional[str] = Field(default=None, max_length=80)
+    summary: Optional[str] = Field(default=None, max_length=500)
+    latest_score: Optional[float] = Field(default=None, ge=0, le=5)
+
+    @field_validator("topic", "summary")
+    @classmethod
+    def _clean(cls, value: Optional[str]) -> Optional[str]:
+        cleaned = clean_user_text(value)
+        if cleaned == "":
+            raise ValueError("must not be empty")
+        return cleaned
+
+
+class Credentials(BaseModel):
+    email: str = Field(max_length=254)
+    password: str = Field(max_length=256)
+
+
 def _extract_mock_reply(messages: List[Dict[str, str]]) -> str:
     for msg in reversed(messages):
         content = msg.get("content", "")
@@ -49,9 +88,11 @@ def _extract_mock_reply(messages: List[Dict[str, str]]) -> str:
     return "Good point. Can you walk me through the trade-offs you measured in production?"
 
 
-def build_stt(cfg: Settings) -> StreamingSTT:
+def build_stt(cfg: Settings, key_terms: Sequence[str] = ()) -> StreamingSTT:
     if cfg.stt_provider == "deepgram" and cfg.deepgram_api_key:
-        return DeepgramStreamingSTT(api_key=cfg.deepgram_api_key, sample_rate=cfg.sample_rate)
+        return DeepgramStreamingSTT(
+            api_key=cfg.deepgram_api_key, sample_rate=cfg.sample_rate, key_terms=key_terms
+        )
     return MockStreamingSTT()
 
 
@@ -71,7 +112,11 @@ def build_tts(cfg: Settings) -> StreamingTTS:
         return DeepgramAuraStreamingTTS(
             api_key=cfg.deepgram_api_key, sample_rate=cfg.sample_rate
         )
-    return MockStreamingTTS(sample_rate=cfg.sample_rate, chunk_ms=cfg.chunk_ms)
+    return MockStreamingTTS(
+        sample_rate=cfg.sample_rate,
+        chunk_ms=cfg.chunk_ms,
+        chunk_delay_s=cfg.mock_tts_chunk_delay_s,
+    )
 
 
 def build_gateway(cfg: Settings, pool: HttpClientPool, ledger: CostLedger) -> LLMGateway:
@@ -115,15 +160,25 @@ def create_app(cfg: Settings = settings) -> FastAPI:
     pool = HttpClientPool()
     ledger = CostLedger(db_path=cfg.ledger_db_path)
     gateway = build_gateway(cfg, pool=pool, ledger=ledger)
+    memory_store = MemoryStore(db_path=cfg.memory_db_path)
+    history_store = HistoryStore(db_path=cfg.history_db_path)
+    auth_store = AuthStore(db_path=cfg.auth_db_path, session_ttl_s=cfg.auth_session_ttl_days * 86400)
+    memory = MemoryService(
+        memory_store,
+        judge=LLMMemoryJudge(gateway) if cfg.memory_use_llm_judge else None,
+    )
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         yield
         await pool.close()
         ledger.close()
+        memory_store.close()
+        auth_store.close()
+        history_store.close()
 
     application = FastAPI(
-        title="Voice Mock Interviewer — Phase 3 LLM Plumbing Gateway",
+        title="Voice Mock Interviewer — Phase 4 Long-Term Memory",
         lifespan=lifespan,
     )
     application.add_middleware(
@@ -134,7 +189,53 @@ def create_app(cfg: Settings = settings) -> FastAPI:
         allow_headers=["*"],
     )
 
+    application.state.memory_store = memory_store
+    application.state.auth_store = auth_store
+    application.state.history_store = history_store
+
     plan_store: Dict[str, InterviewPlan] = {}
+
+    # ── Accounts ────────────────────────────────────────────────────────────
+
+    def _bearer(authorization: Optional[str]) -> str:
+        if authorization and authorization.lower().startswith("bearer "):
+            return authorization[7:].strip()
+        return ""
+
+    def optional_user(authorization: Optional[str] = Header(default=None)) -> Optional[User]:
+        return auth_store.user_for_token(_bearer(authorization))
+
+    def current_user(user: Optional[User] = Depends(optional_user)) -> User:
+        if user is None:
+            raise HTTPException(status_code=401, detail="Please log in.")
+        return user
+
+    def _session_response(user: User) -> dict:
+        return {"token": auth_store.create_session(user.id), "user": user.model_dump()}
+
+    @application.post("/api/auth/signup")
+    async def signup(body: Credentials) -> dict:
+        try:
+            user = auth_store.create_user(body.email, body.password)
+        except AuthError as exc:
+            raise HTTPException(status_code=409 if exc.code == "taken" else 400, detail=str(exc)) from exc
+        return _session_response(user)
+
+    @application.post("/api/auth/login")
+    async def login(body: Credentials) -> dict:
+        user = auth_store.authenticate(body.email, body.password)
+        if user is None:
+            raise HTTPException(status_code=401, detail="Wrong email or password.")
+        return _session_response(user)
+
+    @application.post("/api/auth/logout")
+    async def logout(authorization: Optional[str] = Header(default=None)) -> dict:
+        auth_store.revoke(_bearer(authorization))
+        return {"ok": True}
+
+    @application.get("/api/auth/me")
+    async def me(user: User = Depends(current_user)) -> dict:
+        return user.model_dump()
     chaos_state = {"primary_outage": False}
 
     @application.get("/health")
@@ -179,6 +280,7 @@ def create_app(cfg: Settings = settings) -> FastAPI:
         jd_text: str = Form(...),
         resume_text: Optional[str] = Form(default=None),
         resume_file: Optional[UploadFile] = File(default=None),
+        user: Optional[User] = Depends(optional_user),
     ) -> dict:
         """Upload Resume (PDF/TXT) or paste Resume text + JD -> returns compact Interview Prep Sheet."""
         cleaned_jd = normalize_text(jd_text)
@@ -203,8 +305,103 @@ def create_app(cfg: Settings = settings) -> FastAPI:
             )
 
         plan = build_interview_plan(resume_text=cleaned_resume, jd_text=cleaned_jd)
+        # The owner comes from the login session, never from the form. Guests get no notebook.
+        plan = plan.model_copy(update={"user_id": user.id if user else ""})
+        # Phase 4: weave the returning candidate's weak areas into this plan
+        plan = memory.personalize_plan(plan)
         plan_store[plan.plan_id] = plan
         return plan.model_dump()
+
+    # ── Phase 4: Coaching Notebook (transparency & control) ─────────────────
+
+    def _notebook(user_id: str) -> dict:
+        return {
+            "memories": [m.model_dump(mode="json") for m in memory_store.list_memories(user_id)],
+            "audit": [a.model_dump(mode="json") for a in memory_store.get_audit_log(user_id)],
+        }
+
+    @application.get("/api/memory")
+    async def list_memory(user: User = Depends(current_user)) -> dict:
+        return _notebook(user.id)
+
+    @application.get("/api/memory/export")
+    async def export_memory(user: User = Depends(current_user)) -> JSONResponse:
+        payload = {
+            "user": user.model_dump(),
+            **_notebook(user.id),
+            "interviews": [
+                rec.model_dump(mode="json")
+                for s in history_store.list_for_user(user.id, limit=1000)
+                if (rec := history_store.get(user.id, s.session_id)) is not None
+            ],
+        }
+        return JSONResponse(
+            payload,
+            headers={"Content-Disposition": 'attachment; filename="callback-notebook.json"'},
+        )
+
+    @application.delete("/api/memory")
+    async def delete_all_memory(user: User = Depends(current_user)) -> dict:
+        history_store.delete_all_for_user(user.id)
+        return {"deleted": memory_store.delete_all_for_user(user.id)}
+
+    # ── Batch 3: interview history ─────────────────────────────────────────
+
+    @application.get("/api/interviews")
+    async def list_interviews(user: User = Depends(current_user)) -> dict:
+        return {"interviews": [s.model_dump() for s in history_store.list_for_user(user.id)]}
+
+    @application.get("/api/interviews/{session_id}")
+    async def get_interview(session_id: str, user: User = Depends(current_user)) -> dict:
+        record = history_store.get(user.id, session_id)
+        if record is None:
+            raise HTTPException(status_code=404, detail="Interview not found.")
+        return record.model_dump(mode="json")
+
+    @application.delete("/api/interviews/{session_id}")
+    async def delete_interview(session_id: str, user: User = Depends(current_user)) -> dict:
+        if not history_store.delete(user.id, session_id):
+            raise HTTPException(status_code=404, detail="Interview not found.")
+        return {"deleted": session_id}
+
+    def _owned_memory(memory_id: str, user_id: str):
+        item = memory_store.get(memory_id)
+        if item is None or item.user_id != user_id:
+            raise HTTPException(status_code=404, detail="Memory not found.")
+        return item
+
+    @application.patch("/api/memory/{memory_id}")
+    async def edit_memory(
+        memory_id: str, body: MemoryEditRequest, user: User = Depends(current_user)
+    ) -> dict:
+        user_id = user.id
+        item = _owned_memory(memory_id, user_id)
+        updated = memory_store.update(
+            memory_id, topic=body.topic, summary=body.summary, latest_score=body.latest_score
+        )
+        memory_store.log_audit(
+            MemoryAuditEntry(
+                user_id=user_id, session_id="manual", op=MemoryOp.UPDATE, memory_id=memory_id,
+                topic=updated.topic if updated else item.topic, reason="Edited manually by user.",
+                before_score=item.latest_score, after_score=updated.latest_score if updated else None,
+                message=f'You edited "{item.topic}".',
+            )
+        )
+        return updated.model_dump(mode="json") if updated else {}
+
+    @application.delete("/api/memory/{memory_id}")
+    async def delete_memory(memory_id: str, user: User = Depends(current_user)) -> dict:
+        user_id = user.id
+        item = _owned_memory(memory_id, user_id)
+        memory_store.hard_delete(memory_id, user_id)
+        memory_store.log_audit(
+            MemoryAuditEntry(
+                user_id=user_id, session_id="manual", op=MemoryOp.DELETE, memory_id=memory_id,
+                topic=item.topic, reason="Deleted manually by user.",
+                before_score=item.latest_score, message=f'You deleted "{item.topic}".',
+            )
+        )
+        return {"deleted": memory_id}
 
     @application.websocket("/ws/interview")
     async def interview_ws(
@@ -235,14 +432,25 @@ def create_app(cfg: Settings = settings) -> FastAPI:
         else:
             llm = build_llm(cfg)
 
+        async def ingest_memory(scorecard, user_turns) -> List[dict]:
+            assert plan is not None
+            history_store.save(plan.user_id, session.session_id, scorecard, user_turns)
+            result = await memory.ingest_session(
+                plan.user_id, session.session_id, scorecard, user_turns
+            )
+            return [a.model_dump(mode="json") for a in result.audit]
+
         session = VoiceSession(
             emit=emit,
             vad=vad,
-            stt=build_stt(cfg),
+            stt=build_stt(cfg, key_terms=plan.key_terms if plan is not None else ()),
             llm=llm,
             tts=build_tts(cfg),
             state_machine=state_machine,
             scorer=scorer,
+            on_wrap_up=ingest_memory if plan is not None and plan.user_id else None,
+            interrupt_decision_ms=cfg.interrupt_decision_ms,
+            unfinished_wait_ms=cfg.unfinished_wait_ms,
         )
 
         await emit(
@@ -252,7 +460,7 @@ def create_app(cfg: Settings = settings) -> FastAPI:
         )
 
         if plan is not None:
-            await session.send_opening_greeting()
+            await session.start_opening_greeting()
 
         try:
             while True:
@@ -266,6 +474,8 @@ def create_app(cfg: Settings = settings) -> FastAPI:
                     msg = parse_client_message(raw)
                     if msg.type == "client.mute":
                         session.set_muted(bool(msg.muted))
+                    elif msg.type == "client.playback_mark" and msg.turn_id is not None and msg.seq is not None:
+                        session.handle_playback_mark(msg.turn_id, msg.seq)
                     elif msg.type == "client.text_input" and msg.text:
                         await session.handle_text_input(msg.text)
                     elif msg.type == "client.stop_session":

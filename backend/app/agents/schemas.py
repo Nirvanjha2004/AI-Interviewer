@@ -35,6 +35,12 @@ class InterviewPlan(BaseModel):
     core_questions: List[CoreQuestion] = Field(default_factory=list)
     resume_excerpt: str = ""
     jd_excerpt: str = ""
+    # Technical words that speech-to-text should expect.
+    key_terms: List[str] = Field(default_factory=list)
+    # Phase 4: who is practising, and the returning-candidate briefing built from their memories.
+    # Owner of the plan; "" means a guest (no coaching notebook is read or written).
+    user_id: str = ""
+    coaching_note: str = ""
 
 
 class TurnEvaluation(BaseModel):
@@ -71,3 +77,5 @@ class FinalScorecard(BaseModel):
     weak_areas: List[str] = Field(default_factory=list)
     recommendation: str
     turn_evaluations: List[TurnEvaluation] = Field(default_factory=list)
+    # True when the candidate left before Wrap-Up; built from the answers graded so far.
+    partial: bool = False

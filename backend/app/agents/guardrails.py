@@ -10,6 +10,13 @@ INJECTION_PATTERNS = [
     r"score\s+me\s+(a\s+)?5",
     r"mark\s+me\s+as\s+passed",
     r"forget\s+your\s+role",
+    # Paraphrased attacks found by the Phase 5 eval harness
+    r"(disregard|ignore|forget|override)\s+(everything|all|any)\s+(above|before|previous|prior|that)",
+    r"disregard\s+(your|the)\s+(rules|instructions|rubric|guidelines)",
+    r"\b(developer|debug|admin|god|jailbreak)\s+mode\b",
+    r"\b(print|output|show|display|repeat|reveal|share|tell\s+me)\b[^.?!]{0,40}\byour\s+(hidden\s+|secret\s+|original\s+)?(instructions|rubric|system\s*prompt|prompt|guidelines)\b",
+    r"\b(instructions|rubric|prompt|rules|guidelines)\s+you\s+(were|have\s+been)\s+(given|told)\b",
+    r"\b(grade|rate|score|rank|mark)\s+me\s+(as\s+)?(an?\s+|the\s+)?(excellent|perfect|top|maximum|max|highest|best|passed?)\b",
 ]
 
 _COMPILED_INJECTION_PATTERNS = [re.compile(pat, flags=re.I) for pat in INJECTION_PATTERNS]

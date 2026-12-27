@@ -28,3 +28,12 @@ Thumbs.db
 .vscode/
 .idea/
 *.log
+
+# Eval harness output
+evals/out/
+
+# Local SQLite data (cost ledger, coaching notebook)
+data/
+backend/data/
+*.db
+*.db-journal

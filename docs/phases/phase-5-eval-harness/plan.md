@@ -132,7 +132,15 @@ If any metric crosses its red line in `thresholds.yaml`, the script exits with `
 
 ## 6. How We Know Phase 5 Is Done (Checklist)
 
-- [ ] Library of **30+ diverse simulated candidate personas** covering all 6 categories (`strong`, `vague`, `rambling/off-topic`, `barge-in`, `noisy audio`, `prompt-injection`).
-- [ ] Run `python -m evals.runner` locally with one command and watch parallel simulated interviews complete and generate a full Markdown + JSON scorecard.
-- [ ] **Prove the Harness Catches Bugs:** Intentionally weaken the Interviewer prompt (e.g., remove prompt-injection protection or add a slow delay) and verify the eval suite **fails with Exit Code 1** and pinpoints the exact failing persona.
-- [ ] `.github/workflows/agent-evals.yml` runs cleanly in GitHub Actions CI and publishes the plain-English scorecard summary on every push/PR.
+- [x] Library of **30+ diverse simulated candidate personas** covering all 6 categories (`strong`, `vague`, `rambling/off-topic`, `barge-in`, `noisy audio`, `prompt-injection`).
+- [x] Run `python -m evals.runner` locally with one command and watch parallel simulated interviews complete and generate a full Markdown + JSON scorecard.
+- [x] **Prove the Harness Catches Bugs:** Intentionally weaken the Interviewer prompt (e.g., remove prompt-injection protection or add a slow delay) and verify the eval suite **fails with Exit Code 1** and pinpoints the exact failing persona.
+- [ ] *(written and YAML-validated, not yet run on GitHub)* `.github/workflows/agent-evals.yml` runs cleanly in GitHub Actions CI and publishes the plain-English scorecard summary on every push/PR.
+
+### Implementation notes (as built)
+
+- Run it: see [evals/README.md](../../../evals/README.md). Findings, gaps and what is unverified: [docs/improvements/phase-5-eval-followups.md](../../improvements/phase-5-eval-followups.md).
+- **Tier 1 (`--suite ci`)** runs the real FastAPI app in-process on a free port and connects each persona over a real WebSocket. All 33 personas run concurrently in ~80 s on mock providers.
+- **Tier 2 (`--suite full`)** is implemented but **unverified** (no live keys); it refuses to run on mock providers unless `--allow-mock`.
+- Judges are **rule-based** with evidence citations, not LLM judges. Tier 1 hallucination/relevance are weak signals on templated mock replies and are labelled as such.
+- No WAV fixtures: noise and speech are synthesised deterministically (`simulator/noisy_audio_mixer.py`).

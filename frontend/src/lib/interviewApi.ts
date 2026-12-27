@@ -1,3 +1,5 @@
+import { authHeaders } from "./auth";
+
 export type InterviewStageKey =
   | "intro"
   | "core_questions"
@@ -18,6 +20,8 @@ export interface InterviewPlan {
   resume_highlights: string[];
   jd_skills: string[];
   core_questions: CoreQuestion[];
+  user_id?: string;
+  coaching_note?: string;
 }
 
 export interface TurnEvaluation {
@@ -62,6 +66,137 @@ export interface LLMCallTelemetry {
   fallback_used: boolean;
   cancelled: boolean;
   cost_usd: number;
+}
+
+// ── Phase 4: Coaching Notebook ──────────────────────────────────────────────
+
+export type MemoryOp = "ADD" | "UPDATE" | "DELETE" | "IGNORE";
+
+export interface MemoryItem {
+  id: string;
+  user_id: string;
+  category: "weak_area" | "communication_habit" | "verified_strength";
+  topic: string;
+  summary: string;
+  latest_score: number | null;
+  times_observed: number;
+  status: "active" | "resolved";
+  updated_at: number;
+  source_session_id: string;
+}
+
+export interface MemoryAuditEntry {
+  id: number;
+  session_id: string;
+  op: MemoryOp;
+  memory_id: string | null;
+  topic: string;
+  reason: string;
+  before_score: number | null;
+  after_score: number | null;
+  message: string;
+  created_at: number;
+}
+
+export interface MemoryNotebook {
+  memories: MemoryItem[];
+  audit: MemoryAuditEntry[];
+}
+
+export function groupMemories(memories: MemoryItem[]): {
+  active: MemoryItem[];
+  mastered: MemoryItem[];
+} {
+  return {
+    active: memories.filter((m) => m.status === "active"),
+    mastered: memories.filter((m) => m.status === "resolved"),
+  };
+}
+
+export function formatMemoryScore(score: number | null | undefined): string {
+  return score === null || score === undefined ? "n/a" : `${score}/5`;
+}
+
+export async function fetchMemoryNotebook(apiBaseUrl: string, token: string): Promise<MemoryNotebook> {
+  const res = await fetch(`${apiBaseUrl}/api/memory`, { headers: authHeaders(token) });
+  if (!res.ok) throw new Error("Could not load your coaching notebook.");
+  return (await res.json()) as MemoryNotebook;
+}
+
+export async function editMemory(
+  apiBaseUrl: string,
+  memoryId: string,
+  changes: { topic?: string; summary?: string },
+  token: string
+): Promise<void> {
+  const res = await fetch(`${apiBaseUrl}/api/memory/${encodeURIComponent(memoryId)}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json", ...authHeaders(token) },
+    body: JSON.stringify(changes),
+  });
+  if (!res.ok) throw new Error("Could not edit that note.");
+}
+
+export async function deleteMemory(apiBaseUrl: string, memoryId: string, token: string): Promise<void> {
+  const res = await fetch(`${apiBaseUrl}/api/memory/${encodeURIComponent(memoryId)}`, {
+    method: "DELETE",
+    headers: authHeaders(token),
+  });
+  if (!res.ok) throw new Error("Could not delete that note.");
+}
+
+export async function exportMemoryNotebook(
+  apiBaseUrl: string,
+  token: string
+): Promise<MemoryNotebook & { user: unknown }> {
+  const res = await fetch(`${apiBaseUrl}/api/memory/export`, { headers: authHeaders(token) });
+  if (!res.ok) throw new Error("Could not export your notebook.");
+  return (await res.json()) as MemoryNotebook & { user: unknown };
+}
+
+/** Privacy: deletes every note and the audit trail. Returns how many notes were removed. */
+export async function deleteAllMemory(apiBaseUrl: string, token: string): Promise<number> {
+  const res = await fetch(`${apiBaseUrl}/api/memory`, { method: "DELETE", headers: authHeaders(token) });
+  if (!res.ok) throw new Error("Could not delete your notebook.");
+  return ((await res.json()) as { deleted: number }).deleted;
+}
+
+// ── Batch 3: interview history ─────────────────────────────────────────
+
+export interface InterviewSummary {
+  session_id: string;
+  role_title: string;
+  overall_score: number;
+  recommendation: string;
+  turns_evaluated: number;
+  created_at: number;
+}
+
+export interface InterviewRecord extends InterviewSummary {
+  scorecard: FinalScorecard;
+  user_turns: string[];
+}
+
+export async function fetchInterviews(apiBaseUrl: string, token: string): Promise<InterviewSummary[]> {
+  const res = await fetch(`${apiBaseUrl}/api/interviews`, { headers: authHeaders(token) });
+  if (!res.ok) throw new Error("Could not load your interviews.");
+  return ((await res.json()) as { interviews: InterviewSummary[] }).interviews;
+}
+
+export async function fetchInterview(apiBaseUrl: string, sessionId: string, token: string): Promise<InterviewRecord> {
+  const res = await fetch(`${apiBaseUrl}/api/interviews/${encodeURIComponent(sessionId)}`, {
+    headers: authHeaders(token),
+  });
+  if (!res.ok) throw new Error("Could not open that interview.");
+  return (await res.json()) as InterviewRecord;
+}
+
+export async function deleteInterview(apiBaseUrl: string, sessionId: string, token: string): Promise<void> {
+  const res = await fetch(`${apiBaseUrl}/api/interviews/${encodeURIComponent(sessionId)}`, {
+    method: "DELETE",
+    headers: authHeaders(token),
+  });
+  if (!res.ok) throw new Error("Could not delete that interview.");
 }
 
 export function formatUsdCost(usd: number): string {
@@ -138,6 +273,8 @@ export async function prepareInterviewPlan(params: {
   jdText: string;
   resumeText?: string;
   resumeFile?: File | null;
+  /** Logged-in users get a personalised plan; guests get a plain one. */
+  token?: string | null;
 }): Promise<InterviewPlan> {
   const form = new FormData();
   form.append("jd_text", params.jdText);
@@ -150,6 +287,7 @@ export async function prepareInterviewPlan(params: {
   const res = await fetch(`${params.apiBaseUrl}/api/sessions/prepare`, {
     method: "POST",
     body: form,
+    headers: authHeaders(params.token),
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: "Failed to prepare interview." }));

@@ -74,7 +74,7 @@ How do we know a prompt tweak didn't accidentally make our interviewer slower, r
 - **Frontend Client:** **Next.js / React + Web Audio API (`AudioWorklet`)** — Clean browser mic capture, live waveform visualizer, instant barge-in playback queue clearing, and live transcript/score drawer.
 - **Voice Providers (Pluggable Interfaces):**
   - **VAD:** Local `Silero VAD` (free, runs on CPU in `<2ms`) + endpointing rules.
-  - **Streaming STT:** `Deepgram Nova-2/3` WebSocket streaming (with a local/mock adapter for zero-cost CI runs).
+  - **Streaming STT:** `Deepgram Nova-3` (with key terms) WebSocket streaming (with a local/mock adapter for zero-cost CI runs).
   - **Streaming TTS:** `Cartesia Sonic` or `ElevenLabs Flash` / `Deepgram Aura` streaming PCM audio (plus deterministic mock audio adapter for fast CI tests).
 - **Storage & Memory:** **SQLite / Postgres + `pgvector` (or local `Chroma` / `SQLite-vec`)** so local setup works with zero cloud database hassle while supporting semantic memory lookup.
 

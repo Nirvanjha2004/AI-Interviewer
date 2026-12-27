@@ -1,0 +1,5 @@
+Staff Platform Engineer
+Requirements:
+- Kafka, Kubernetes and Docker at scale.
+- Microservices and Distributed Systems design.
+- Rate Limiting, reliability and GCP.

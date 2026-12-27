@@ -1,0 +1,5 @@
+Frontend Engineer
+Requirements:
+- Strong React and TypeScript experience.
+- WebSockets real-time UI and GraphQL data fetching.
+- Performance tuning and CI/CD.

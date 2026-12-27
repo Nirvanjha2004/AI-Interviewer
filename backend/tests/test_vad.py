@@ -101,3 +101,33 @@ def test_sustained_speech_while_ai_speaking_emits_barge_in():
 
     assert VADEventType.BARGE_IN in events
     assert VADEventType.SPEECH_START in events
+
+
+def feed(vad, pattern: str, ai_is_speaking: bool = False):
+    """One character per 20ms chunk: "#" is loud, "." is quiet."""
+    sound = {"#": make_pcm_chunk(0.25), ".": make_pcm_chunk(0.0)}
+    return [e for c in pattern for e in vad.process_chunk(sound[c], ai_is_speaking=ai_is_speaking)]
+
+
+def test_gaps_between_syllables_do_not_restart_the_count():
+    """Seen in the browser: "I would use a token bucket" took 1.5s to be noticed."""
+    assert VADEventType.SPEECH_START in feed(VoiceActivityDetector(), "####..#####.")
+    assert VADEventType.BARGE_IN in feed(VoiceActivityDetector(), "####..#######", ai_is_speaking=True)
+
+
+def test_scattered_clicks_are_not_speech():
+    for clicks in ("#.........", "##........", "###......."):  # five loud keystrokes a second
+        for ai_is_speaking in (False, True):
+            assert feed(VoiceActivityDetector(), clicks * 30, ai_is_speaking) == []
+
+
+def test_interrupting_the_ai_needs_more_voice_than_starting_to_speak():
+    assert VADEventType.SPEECH_START in feed(VoiceActivityDetector(), "#" * 8)
+    assert feed(VoiceActivityDetector(), "#" * 9 + "." * 20, ai_is_speaking=True) == []
+
+
+def test_loud_chunks_from_before_the_silence_do_not_count_for_the_next_turn():
+    vad = VoiceActivityDetector()
+    assert feed(vad, "#" * 10 + "." * 30)[-1] == VADEventType.SPEECH_END
+    assert feed(vad, "#" * 7 + "." * 20) == []
+    assert feed(vad, "#" * 7 + "." * 20) == []

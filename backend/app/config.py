@@ -25,14 +25,31 @@ class Settings(BaseSettings):
     fallback_llm_api_key: str = ""
     fallback_llm_base_url: str = "https://api.groq.com/openai/v1"
     fallback_llm_model: str = "llama-3.3-70b-versatile"
-    ledger_db_path: str = ":memory:"
+    # File databases by default so costs and the coaching notebook survive restarts.
+    # Tests pin both to ":memory:" in tests/conftest.py.
+    ledger_db_path: str = "data/cost_ledger.db"
+
+    # Phase 4 Long-Term Memory
+    memory_db_path: str = "data/memory.db"
+    memory_use_llm_judge: bool = False
+
+    # Accounts (users + login sessions)
+    auth_db_path: str = "data/auth.db"
+    history_db_path: str = "data/history.db"
+    auth_session_ttl_days: float = 30
 
     # Audio & VAD settings (16kHz mono 16-bit PCM in 20ms slices)
     sample_rate: int = 16000
+    # Mock TTS "speaks" in real time by default; the eval harness speeds it up for fast CI runs
+    mock_tts_chunk_delay_s: float = 0.015
     chunk_ms: int = 20
     vad_energy_threshold: float = 0.02
     vad_barge_in_ms: int = 200
     vad_end_of_turn_silence_ms: int = 600
+    # How long the AI stays paused while we wait for words that prove a real interruption
+    interrupt_decision_ms: int = 1300
+    # Total silence that ends a turn when the text stops mid-sentence ("I used Redis for")
+    unfinished_wait_ms: int = 2000
 
     # CORS for local frontend dev server
     frontend_origin: str = "http://localhost:3000"

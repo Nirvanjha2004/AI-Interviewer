@@ -11,6 +11,7 @@ import numpy as np
 class TurnTimestamps:
     turn_id: int
     t0_speech_end: float
+    silence_ms: float = 0.0
     t1_stt_final: Optional[float] = None
     t2_llm_first_token: Optional[float] = None
     t3_tts_first_audio: Optional[float] = None
@@ -23,6 +24,7 @@ class TurnMetrics:
     llm_ttft_ms: float
     tts_ttfa_ms: float
     ttfa_ms: float
+    perceived_ms: float
 
 
 class LatencyTracker:
@@ -33,9 +35,15 @@ class LatencyTracker:
         self._turns: Dict[int, TurnTimestamps] = {}
         self._completed: List[TurnMetrics] = []
 
-    def mark_user_speech_ended(self, turn_id: int) -> None:
-        """t0: The exact moment VAD/turn-taking decides the candidate finished speaking."""
-        self._turns[turn_id] = TurnTimestamps(turn_id=turn_id, t0_speech_end=self._clock())
+    def mark_user_speech_ended(self, turn_id: int, silence_ms: float = 0.0) -> None:
+        """t0: The exact moment VAD/turn-taking decides the candidate finished speaking.
+
+        `silence_ms` is how long they had already been quiet by then. TTFA leaves it out;
+        perceived latency includes it.
+        """
+        self._turns[turn_id] = TurnTimestamps(
+            turn_id=turn_id, t0_speech_end=self._clock(), silence_ms=silence_ms
+        )
 
     def mark_stt_final(self, turn_id: int) -> None:
         """t1: Final transcript is locked in."""
@@ -68,6 +76,7 @@ class LatencyTracker:
             llm_ttft_ms=round(max(0.0, (t2 - t1) * 1000.0), 2),
             tts_ttfa_ms=round(max(0.0, (now - t2) * 1000.0), 2),
             ttfa_ms=round(max(0.0, (now - t0) * 1000.0), 2),
+            perceived_ms=round(max(0.0, (now - t0) * 1000.0) + turn.silence_ms, 2),
         )
         self._completed.append(metrics)
         return metrics

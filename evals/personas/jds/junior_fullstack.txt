@@ -1,0 +1,5 @@
+Junior Full-Stack Developer
+Requirements:
+- Node.js, React and GraphQL fundamentals.
+- Python scripting and PostgreSQL basics.
+- CI/CD awareness.

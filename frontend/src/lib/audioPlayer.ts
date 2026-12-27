@@ -42,15 +42,42 @@ export class PcmTurnQueue {
 }
 
 /**
+ * Batch 4: throttles "I finished playing chunk N" marks so the server can trim the
+ * interviewer's history to what the candidate actually heard when they interrupt.
+ */
+export class PlaybackMarker {
+  private lastTurn = -1;
+  private lastSeq = -1;
+  private lastSentAt = -Infinity;
+
+  constructor(private readonly intervalMs = 100) {}
+
+  played(turnId: number, seq: number, nowMs: number): { turnId: number; seq: number } | null {
+    if (turnId === this.lastTurn && seq <= this.lastSeq) return null;
+    const newTurn = turnId !== this.lastTurn;
+    this.lastTurn = turnId;
+    this.lastSeq = seq;
+    if (!newTurn && nowMs - this.lastSentAt < this.intervalMs) return null;
+    this.lastSentAt = nowMs;
+    return { turnId, seq };
+  }
+}
+
+export type PlayedListener = (turnId: number, seq: number) => void;
+
+/**
  * Gapless Web Audio PCM player with <10ms instant stop on barge-in.
  */
 export class StreamingAudioPlayer {
   private ctx: AudioContext | null = null;
   private nextPlayTime = 0;
+  private pausedTurn: number | null = null;
   private activeSources: AudioBufferSourceNode[] = [];
   private readonly turnQueue: PcmTurnQueue;
+  private readonly stopped = new WeakSet<AudioBufferSourceNode>();
 
-  constructor() {
+  /** onPlayed fires when a chunk finishes playing naturally (not when cut off by barge-in). */
+  constructor(private readonly onPlayed?: PlayedListener) {
     this.turnQueue = new PcmTurnQueue(() => this.stopAllScheduled());
   }
 
@@ -58,13 +85,15 @@ export class StreamingAudioPlayer {
     if (!this.ctx) {
       this.ctx = new AudioContext();
     }
-    if (this.ctx.state === "suspended") {
+    if (this.pausedTurn !== null) {
+      void this.ctx.suspend();
+    } else if (this.ctx.state === "suspended") {
       void this.ctx.resume();
     }
     return this.ctx;
   }
 
-  enqueueChunk(turnId: number, pcmB64: string, sampleRate: number): void {
+  enqueueChunk(turnId: number, pcmB64: string, sampleRate: number, seq?: number): void {
     if (!this.turnQueue.shouldAcceptChunk(turnId)) {
       return;
     }
@@ -93,15 +122,31 @@ export class StreamingAudioPlayer {
     this.activeSources.push(source);
     source.onended = () => {
       this.activeSources = this.activeSources.filter((s) => s !== source);
+      if (seq !== undefined && !this.stopped.has(source)) this.onPlayed?.(turnId, seq);
     };
   }
 
   clearTurn(turnId: number): void {
     this.turnQueue.clearTurn(turnId);
+    this.resumeTurn(turnId);
+  }
+
+  /** Hold the audio without losing any of it: the server is deciding if this is an interruption. */
+  pauseTurn(turnId: number): void {
+    if (!this.turnQueue.shouldAcceptChunk(turnId)) return;
+    this.pausedTurn = turnId;
+    void this.ctx?.suspend();
+  }
+
+  resumeTurn(turnId: number): void {
+    if (this.pausedTurn !== turnId) return;
+    this.pausedTurn = null;
+    void this.ctx?.resume();
   }
 
   stopAllScheduled(): void {
     for (const src of this.activeSources) {
+      this.stopped.add(src);
       try {
         src.stop();
         src.disconnect();

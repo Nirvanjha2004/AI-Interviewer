@@ -44,6 +44,7 @@ def test_prepare_endpoint_accepts_resume_upload_and_returns_prep_sheet():
     assert len(body["core_questions"]) >= 3
 
 
+@pytest.mark.slow
 def test_websocket_full_multi_agent_interview_flow_with_scorecard():
     client = TestClient(app)
     prep = client.post(

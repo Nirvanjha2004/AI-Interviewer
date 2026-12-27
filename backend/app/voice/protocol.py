@@ -16,9 +16,13 @@ class ClientControlMessage(BaseModel):
         "client.stop_session",
         "client.mute",
         "client.text_input",
+        "client.playback_mark",
     ]
     muted: Optional[bool] = None
     text: Optional[str] = None
+    # client.playback_mark: the browser has finished playing audio chunk `seq` of `turn_id`
+    turn_id: Optional[int] = None
+    seq: Optional[int] = None
 
 
 def parse_client_message(payload: dict) -> ClientControlMessage:
@@ -57,6 +61,20 @@ class STTFinalEvent(BaseModel):
     text: str
 
 
+class STTStatusEvent(BaseModel):
+    """Speech recognition went down or came back. The candidate can type in the meantime."""
+
+    type: Literal["stt.status"] = "stt.status"
+    available: bool
+
+
+class STTWaitingEvent(BaseModel):
+    """The transcript of the answer is late (True), or the wait is over (False)."""
+
+    type: Literal["stt.waiting"] = "stt.waiting"
+    waiting: bool
+
+
 class AITextDeltaEvent(BaseModel):
     """Streamed words from the AI Interviewer as it speaks."""
 
@@ -73,6 +91,8 @@ class AudioChunkEvent(BaseModel):
     seq: int
     sample_rate: int = 16000
     pcm_b64: str
+    # Index of the sentence/clause within the turn this chunk belongs to
+    clause: int = 0
 
 
 class AudioClearEvent(BaseModel):
@@ -81,6 +101,20 @@ class AudioClearEvent(BaseModel):
     type: Literal["audio.clear"] = "audio.clear"
     turn_id: int
     reason: str = "barge_in"
+
+
+class AudioPauseEvent(BaseModel):
+    """Someone made a sound over the AI: hold its audio while we find out if it is an interruption."""
+
+    type: Literal["audio.pause"] = "audio.pause"
+    turn_id: int
+
+
+class AudioResumeEvent(BaseModel):
+    """It was only a nod or noise: carry on from where the audio was paused."""
+
+    type: Literal["audio.resume"] = "audio.resume"
+    turn_id: int
 
 
 class MetricsTurnEvent(BaseModel):
@@ -92,6 +126,8 @@ class MetricsTurnEvent(BaseModel):
     llm_ttft_ms: float = Field(ge=0.0)
     tts_ttfa_ms: float = Field(ge=0.0)
     ttfa_ms: float = Field(ge=0.0)
+    # TTFA plus the end-of-turn silence the candidate already waited through
+    perceived_ms: Optional[float] = Field(default=None, ge=0.0)
 
 
 class StageChangedEvent(BaseModel):
@@ -126,17 +162,29 @@ class TelemetryLLMCallEvent(BaseModel):
     record: dict
 
 
+class MemoryUpdatedEvent(BaseModel):
+    """Phase 4: what the Coaching Notebook did (ADD/UPDATE/DELETE/IGNORE) after this session."""
+
+    type: Literal["memory.updated"] = "memory.updated"
+    entries: list[dict]
+
+
 ServerEvent = Union[
     SessionReadyEvent,
     VADStatusEvent,
     STTPartialEvent,
     STTFinalEvent,
+    STTStatusEvent,
+    STTWaitingEvent,
     AITextDeltaEvent,
     AudioChunkEvent,
     AudioClearEvent,
+    AudioPauseEvent,
+    AudioResumeEvent,
     MetricsTurnEvent,
     StageChangedEvent,
     ScorerTurnEvaluatedEvent,
     InterviewScorecardEvent,
     TelemetryLLMCallEvent,
+    MemoryUpdatedEvent,
 ]

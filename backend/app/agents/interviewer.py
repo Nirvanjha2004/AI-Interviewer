@@ -96,6 +96,8 @@ class InterviewerAgent(StreamingLLM):
         extras: List[str] = []
         if decision.coaching_hint:
             extras.append(f"Silent Scorer hint: {decision.coaching_hint}")
+        if self.plan.coaching_note and decision.stage != InterviewStage.WRAP_UP:
+            extras.append(self.plan.coaching_note)
         if decision.rambling_detected:
             extras.append("The candidate rambled; politely acknowledge their point and steer concisely.")
         if decision.prompt_injection_detected:

@@ -1,0 +1,4 @@
+Priya Nair - Frontend Engineer
+- Built a React and TypeScript design system used by 12 product teams.
+- Cut bundle size by 38% and improved page load time with code splitting.
+- Added WebSockets live updates for a dashboard serving 5k concurrent users.
