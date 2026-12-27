@@ -95,7 +95,7 @@ class InterviewerAgent(StreamingLLM):
             ),
             InterviewStage.WRAP_UP: (
                 "Thank the candidate warmly, briefly mention one strength and one growth area to practice, "
-                "and wrap up the interview cleanly."
+                "and wrap up the interview cleanly. This is a practice interview: do not mention next steps or callbacks, and end with a goodbye, not a question."
             ),
         }[decision.stage]
 
@@ -117,11 +117,15 @@ class InterviewerAgent(StreamingLLM):
             f"You are a sharp, encouraging live voice interviewer for a {self.plan.role_title} role.\n"
             f"Candidate: {self.plan.candidate_name}. Resume highlights: {highlights}.\n"
             f"Target JD skills: {skills}.\n"
+            f"Job description excerpt: {self.plan.jd_excerpt}\n"
             f"Current stage: {decision.stage.value} ({decision.topic}).\n"
             f"Instruction: {stage_instruction}\n"
             f"{extra_block}\n"
             "Voice rules: Speak in 1-3 crisp natural sentences, NO markdown or bullet lists, "
-            "never invent resume facts, and end with at most ONE clear question."
+            "never invent resume facts, and end with at most ONE clear question.\n"
+            "Never invent facts about the company or team. Only the job description excerpt tells you "
+            "about them. If asked something it does not cover, say the hiring team can answer that, "
+            "then continue the interview."
         )
 
     def _build_grounded_mock_reply(self, decision: StageDecision) -> str:
@@ -165,7 +169,11 @@ class InterviewerAgent(StreamingLLM):
 
     async def stream_reply(self, history: List[Dict[str, str]]) -> AsyncIterator[str]:
         decision = self._next_decision
-        if decision is not None and decision.reason == "repeat_requested" and self._last_question:
+        reason = decision.reason if decision is not None else ""
+        if reason == "end_check":
+            yield "Sounds good. Shall we wrap up here, or would you like to continue?"
+            return
+        if reason in ("repeat_requested", "candidate_continues") and self._last_question:
             # Said from memory: exact, instant and free.
             yield f"Sure. {self._last_question}"
             return

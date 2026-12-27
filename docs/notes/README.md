@@ -10,10 +10,12 @@ Plain-English notes on how each phase works, what was broken and what is still o
 | 4. Memory and accounts | [phase-4](phase-4-memory-notes.md) | `feat/phase-4-memory-hardening` |
 | 5. Eval harness | [phase-5](phase-5-eval-notes.md) | `feat/phase-5-eval-hardening` |
 
+| After 5. Real LLM tuning | [live LLM](live-llm-notes.md) | `feat/live-llm-tuning` |
+
 Each branch builds on the one above it, so the last one holds everything.
 
 ## The biggest open items
 
-1. **No real LLM has been used yet.** Question quality, first-word timeout and cost are unmeasured.
+1. **A real LLM has only been tried in two short text interviews** ([notes](live-llm-notes.md)). Timeout and cost need more data.
 2. **The scorer counts keywords.** A list of technical words with no meaning scores 5 of 5.
 3. **No call with a real microphone yet.**

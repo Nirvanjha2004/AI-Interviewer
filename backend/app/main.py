@@ -183,7 +183,10 @@ def build_gateway(cfg: Settings, pool: HttpClientPool, ledger: CostLedger) -> LL
             token_delay_s=0.008,
         )
 
-    return LLMGateway(primary=primary, fallback=fallback, ledger=ledger)
+    return LLMGateway(
+        primary=primary, fallback=fallback, ledger=ledger,
+        voice_first_token_timeout_s=cfg.llm_voice_first_token_timeout_s,
+    )
 
 
 def create_app(cfg: Settings = settings) -> FastAPI:

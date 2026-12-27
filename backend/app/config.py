@@ -19,6 +19,8 @@ class Settings(BaseSettings):
     llm_api_key: str = ""
     llm_base_url: str = "https://api.openai.com/v1"
     llm_model: str = "gpt-4o-mini"
+    # How long a live call waits for the first word before retrying, then using the fallback.
+    llm_voice_first_token_timeout_s: float = 2.5
 
     # Phase 3 Fallback LLM & Cost Ledger
     fallback_llm_provider: str = "mock"

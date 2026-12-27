@@ -442,24 +442,26 @@ class VoiceSession:
         question_asked: str,
         candidate_answer: str,
         emit_scorecard_after: bool,
+        grade: bool = True,
     ) -> None:
         if self.scorer is None:
             return
 
         async def _run_scorer() -> None:
             assert self.scorer is not None
-            evaluation = await self.scorer.evaluate_turn(
-                turn_id=turn_id,
-                stage=answered_stage,
-                topic=answered_topic,
-                question=question_asked,
-                candidate_answer=candidate_answer,
-            )
-            if self.state_machine is not None:
-                self.state_machine.record_scorer_evaluation(evaluation)
-            await self._safe_emit(
-                ScorerTurnEvaluatedEvent(evaluation=evaluation.model_dump()).model_dump()
-            )
+            if grade:
+                evaluation = await self.scorer.evaluate_turn(
+                    turn_id=turn_id,
+                    stage=answered_stage,
+                    topic=answered_topic,
+                    question=question_asked,
+                    candidate_answer=candidate_answer,
+                )
+                if self.state_machine is not None:
+                    self.state_machine.record_scorer_evaluation(evaluation)
+                await self._safe_emit(
+                    ScorerTurnEvaluatedEvent(evaluation=evaluation.model_dump()).model_dump()
+                )
             if emit_scorecard_after and not self._scorecard_emitted:
                 self._scorecard_emitted = True
                 # Earlier answers may still be grading (slow LLM scorer): wait for them first.
@@ -513,8 +515,9 @@ class VoiceSession:
             )
 
             # Fire Silent Scorer asynchronously — ZERO milliseconds added to voice TTFA!
-            # Asking to hear it again, or saying goodbye after the wrap-up, is not an answer.
-            if decision.reason not in ("repeat_requested", "interview_complete"):
+            # Asking to hear it again, ending the interview or saying goodbye is not an answer.
+            not_answers = ("repeat_requested", "interview_complete", "end_check", "candidate_continues")
+            if decision.reason not in not_answers:
                 self._spawn_bg_scorer(
                     turn_id=turn_id,
                     answered_stage=answered_stage,
@@ -522,6 +525,7 @@ class VoiceSession:
                     question_asked=self._last_question_asked,
                     candidate_answer=user_text,
                     emit_scorecard_after=decision.should_emit_scorecard,
+                    grade=decision.reason != "candidate_ended",
                 )
 
         if hasattr(self.llm, "set_call_context"):

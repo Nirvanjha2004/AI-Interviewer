@@ -33,6 +33,41 @@ def is_repeat_request(text: str) -> bool:
     return bool(_REPEAT_REQUEST.search(words))
 
 
+# Ending early. A clear request ends the interview; "that's all" may only mean "that's my answer",
+# so it is checked first. Each pattern must cover the whole sentence.
+_END_REQUEST = re.compile(
+    r"(?:(?:i (?:want|would like) to|i'd like to|can we|could we|let's|lets|please) )?"
+    r"(?:end|stop|finish) (?:the|this) interview(?: now| here| please)*"
+    r"|(?:let's|lets|can we|could we) (?:end|stop|finish|wrap up) (?:it )?here"
+)
+_MAYBE_END = re.compile(
+    r"(?:that(?:'s| is| was)|that will be) (?:all|it)(?: from (?:me|my side))?"
+    r"|i(?:'m| am) (?:done|finished)|i have nothing (?:else|more)(?: to (?:add|say))?"
+)
+_CONFIRM_END = re.compile(
+    r"(?:yes|yeah|yep|sure)(?: please)?(?: (?:(?:let's|lets) )?(?:wrap(?: it)? up|end it|stop here))?(?: please)?"
+    r"|(?:(?:let's|lets) )?(?:wrap(?: it)? up|end it|stop here)(?: please)?"
+)
+_DECLINE_END = re.compile(
+    r"(?:no |not yet )?(?:(?:let's|lets) )?(?:continue|keep going|carry on|go on)(?: please)?|no|not yet"
+)
+
+
+def _core_words(text: str) -> str:
+    """The sentence without punctuation, opening fillers, "no" or thanks."""
+    words = " ".join(re.sub(r"[^\w']+", " ", text.lower().replace("’", "'")).split())
+    words = _FILLERS.sub("", words)
+    return re.sub(r"(?: (?:thank you|thanks)(?: so much| very much)?)+$", "", words)
+
+
+def end_intent(text: str) -> str:
+    """"end" for a clear request to stop, "maybe" for a goodbye that could mean either, else ""."""
+    words = re.sub(r"^(?:no|yes) ", "", _core_words(text))
+    if _END_REQUEST.fullmatch(words):
+        return "end"
+    return "maybe" if _MAYBE_END.fullmatch(words) else ""
+
+
 @dataclass(frozen=True)
 class StageDecision:
     stage: InterviewStage
@@ -68,6 +103,7 @@ class InterviewStateMachine:
         self.is_finished: bool = False
 
         self._latest_eval: Optional[TurnEvaluation] = None
+        self._awaiting_end = False  # we asked "shall we wrap up?"
 
     @property
     def current_question(self) -> Optional[CoreQuestion]:
@@ -106,15 +142,39 @@ class InterviewStateMachine:
             return ""
         return ev.whisper_to_interviewer if ev.needs_probe else ""
 
+    def _stay(self, reason: str) -> StageDecision:
+        return StageDecision(
+            stage=self.stage, topic=self.current_topic, question_index=self.question_index, reason=reason
+        )
+
+    def _handle_ending(self, text: str) -> Optional[StageDecision]:
+        asked, self._awaiting_end = self._awaiting_end, False
+        intent = end_intent(text)
+        if asked:
+            words = _core_words(text)
+            if _CONFIRM_END.fullmatch(words) or intent:
+                intent = "end"
+            elif _DECLINE_END.fullmatch(words):
+                return self._stay("candidate_continues")
+        if intent == "maybe":
+            self._awaiting_end = True
+            return self._stay("end_check")
+        if intent != "end":
+            return None
+        self.stage = InterviewStage.WRAP_UP
+        return StageDecision(
+            stage=self.stage, topic="Wrap-Up", question_index=self.question_index,
+            reason="candidate_ended", should_emit_scorecard=True,
+        )
+
     def advance_after_candidate_turn(self, candidate_text: str) -> StageDecision:
         """Decide which room we should be in for the Interviewer's next spoken reply (<1ms)."""
-        if self.stage != InterviewStage.WRAP_UP and is_repeat_request(candidate_text):
-            return StageDecision(
-                stage=self.stage,
-                topic=self.current_topic,
-                question_index=self.question_index,
-                reason="repeat_requested",
-            )
+        if self.stage != InterviewStage.WRAP_UP:
+            ending = self._handle_ending(candidate_text)
+            if ending is not None:
+                return ending
+            if is_repeat_request(candidate_text):
+                return self._stay("repeat_requested")
 
         word_count = len(candidate_text.strip().split())
         rambling = word_count > self.rambling_word_limit
