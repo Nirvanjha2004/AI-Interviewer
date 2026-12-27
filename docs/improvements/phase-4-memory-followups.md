@@ -40,10 +40,12 @@ It is triggered when the final scorecard is emitted. A dropped call, closed tab,
 ### 7. Reconciliation is not transactional or concurrency-safe
 Observations are applied one by one, each committing separately. Two sessions for the same user finishing together (or a crash mid-loop) can leave a half-applied update, and two "ADD"s for the same new topic can race into duplicates.
 **Fix:** one transaction per session ingest; serialize ingestion per `user_id`.
+**Fixed (per user only):** one session at a time updates a notebook. It is still not one database transaction, and several server processes would need a database lock.
 
 ### 8. Edited `topic` flows into the interviewer's system prompt
 `PATCH /api/memory/{id}` lets the user set any `topic`, and the injector puts topics verbatim into the Interviewer prompt. Self-inflicted today, but it is an untrusted-text-in-system-prompt path (and a real hole once `user_id` is spoofable, see #1).
 **Fix:** length-limit and sanitize topics; or allow editing `summary` only.
+**Fixed:** 80 characters and a single line. The words are not filtered: with login, a user can only affect their own interview.
 
 ## P2: quality & product
 

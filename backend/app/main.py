@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
+import time
 from contextlib import asynccontextmanager
-from typing import Dict, List, Optional, Sequence
+from typing import Callable, Dict, List, Optional, Sequence
 
 import re
 
@@ -13,7 +15,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, field_validator
 
 from app.agents.interviewer import InterviewerAgent
-from app.auth.store import AuthError, AuthStore, User
+from app.auth.store import AuthError, AuthStore, User, normalize_email
 from app.agents.schemas import InterviewPlan
 from app.agents.scorer import ScorerAgent
 from app.agents.state_machine import InterviewStateMachine
@@ -44,6 +46,34 @@ from app.voice.tts_base import (
 from app.voice.vad import VoiceActivityDetector
 
 logger = logging.getLogger(__name__)
+
+
+MAX_UPLOAD_BYTES = 5 * 1024 * 1024
+MAX_TYPED_ANSWER_CHARS = 5000
+
+
+class LoginLimiter:
+    """After 5 wrong passwords, an account waits 15 minutes. Kept in memory, per server."""
+
+    def __init__(self, attempts: int = 5, window_s: float = 900, clock: Callable[[], float] = time.monotonic) -> None:
+        self.attempts, self.window_s, self._clock = attempts, window_s, clock
+        self._failures: Dict[str, List[float]] = {}
+
+    def _recent(self, key: str) -> List[float]:
+        cutoff = self._clock() - self.window_s
+        recent = [t for t in self._failures.pop(key, []) if t > cutoff]
+        if recent:
+            self._failures[key] = recent
+        return recent
+
+    def blocked(self, key: str) -> bool:
+        return len(self._recent(key)) >= self.attempts
+
+    def failed(self, key: str) -> None:
+        self._failures[key] = [*self._recent(key), self._clock()]
+
+    def succeeded(self, key: str) -> None:
+        self._failures.pop(key, None)
 
 
 class ChaosConfigRequest(BaseModel):
@@ -181,9 +211,11 @@ def create_app(cfg: Settings = settings) -> FastAPI:
         title="Voice Mock Interviewer — Phase 4 Long-Term Memory",
         lifespan=lifespan,
     )
+    allowed_origins = [cfg.frontend_origin, "http://127.0.0.1:3000"]
+    login_limiter = LoginLimiter()
     application.add_middleware(
         CORSMiddleware,
-        allow_origins=[cfg.frontend_origin, "http://127.0.0.1:3000"],
+        allow_origins=allowed_origins,
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
@@ -216,16 +248,22 @@ def create_app(cfg: Settings = settings) -> FastAPI:
     @application.post("/api/auth/signup")
     async def signup(body: Credentials) -> dict:
         try:
-            user = auth_store.create_user(body.email, body.password)
+            user = await asyncio.to_thread(auth_store.create_user, body.email, body.password)
         except AuthError as exc:
             raise HTTPException(status_code=409 if exc.code == "taken" else 400, detail=str(exc)) from exc
         return _session_response(user)
 
     @application.post("/api/auth/login")
     async def login(body: Credentials) -> dict:
-        user = auth_store.authenticate(body.email, body.password)
+        account = normalize_email(body.email)
+        if login_limiter.blocked(account):
+            raise HTTPException(status_code=429, detail="Too many attempts. Try again in 15 minutes.")
+        # Password hashing is slow on purpose, so keep it off the loop that carries live audio.
+        user = await asyncio.to_thread(auth_store.authenticate, body.email, body.password)
         if user is None:
+            login_limiter.failed(account)
             raise HTTPException(status_code=401, detail="Wrong email or password.")
+        login_limiter.succeeded(account)
         return _session_response(user)
 
     @application.post("/api/auth/logout")
@@ -291,7 +329,9 @@ def create_app(cfg: Settings = settings) -> FastAPI:
 
         cleaned_resume = ""
         if resume_file is not None:
-            raw_bytes = await resume_file.read()
+            raw_bytes = await resume_file.read(MAX_UPLOAD_BYTES + 1)
+            if len(raw_bytes) > MAX_UPLOAD_BYTES:
+                raise HTTPException(status_code=413, detail="The resume file must be under 5 MB.")
             try:
                 cleaned_resume = extract_document_text(
                     raw_bytes, filename=resume_file.filename or "resume.txt"
@@ -415,6 +455,11 @@ def create_app(cfg: Settings = settings) -> FastAPI:
         websocket: WebSocket,
         plan_id: Optional[str] = Query(default=None),
     ) -> None:
+        # Browsers say which site opened the socket, and CORS does not apply to WebSockets.
+        origin = websocket.headers.get("origin")
+        if origin and origin not in allowed_origins:
+            await websocket.close(code=1008)
+            return
         await websocket.accept()
 
         async def emit(event: dict) -> None:
@@ -477,8 +522,13 @@ def create_app(cfg: Settings = settings) -> FastAPI:
                 if packet.get("bytes") is not None:
                     await session.handle_audio_chunk(packet["bytes"])
                 elif packet.get("text") is not None:
-                    raw = json.loads(packet["text"])
-                    msg = parse_client_message(raw)
+                    try:
+                        msg = parse_client_message(json.loads(packet["text"]))
+                    except ValueError:  # bad JSON or an unknown message: skip it, keep the call
+                        logger.warning("Ignored a malformed client message")
+                        continue
+                    if msg.text and len(msg.text) > MAX_TYPED_ANSWER_CHARS:
+                        continue
                     if msg.type == "client.mute":
                         session.set_muted(bool(msg.muted))
                     elif msg.type == "client.playback_mark" and msg.turn_id is not None and msg.seq is not None:

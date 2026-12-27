@@ -1,6 +1,8 @@
 from __future__ import annotations
 
-from typing import List, Optional, Sequence
+import asyncio
+from collections import defaultdict
+from typing import DefaultDict, List, Optional, Sequence
 
 from app.agents.schemas import FinalScorecard, InterviewPlan
 from app.memory.extractor import extract_observations
@@ -16,6 +18,8 @@ class MemoryService:
     def __init__(self, store: MemoryStore, judge: Optional[MemoryJudge] = None) -> None:
         self.store = store
         self.reconciler = Reconciler(store, judge=judge)
+        # One notebook is updated by one session at a time, or both would add the same topic.
+        self._locks: DefaultDict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
 
     async def ingest_session(
         self,
@@ -27,9 +31,10 @@ class MemoryService:
         if not user_id:
             return SessionMemoryResult(session_id=session_id, audit=[])
         observations = extract_observations(scorecard.turn_evaluations, user_turns)
-        audit: List[MemoryAuditEntry] = await self.reconciler.reconcile(
-            user_id, session_id, observations
-        )
+        async with self._locks[user_id]:
+            audit: List[MemoryAuditEntry] = await self.reconciler.reconcile(
+                user_id, session_id, observations
+            )
         return SessionMemoryResult(session_id=session_id, audit=audit)
 
     def personalize_plan(self, plan: InterviewPlan) -> InterviewPlan:
