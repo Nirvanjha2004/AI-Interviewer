@@ -64,8 +64,8 @@ class LLMGateway:
         aiter = gen.__aiter__()
         try:
             first_token = await asyncio.wait_for(aiter.__anext__(), timeout=first_token_timeout_s)
-        except StopAsyncIteration:
-            return
+        except StopAsyncIteration as exc:  # silence on a voice call is a failure
+            raise ProviderError(f"{provider.name} returned an empty reply", status_code=502) from exc
         except asyncio.TimeoutError as exc:
             raise ProviderError(
                 f"{provider.name} first-token timeout ({first_token_timeout_s}s)",

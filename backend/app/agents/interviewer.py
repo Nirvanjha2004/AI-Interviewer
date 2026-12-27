@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from typing import TYPE_CHECKING, AsyncIterator, Awaitable, Callable, Dict, List, Optional
 
 import httpx
@@ -9,11 +10,14 @@ import httpx
 from app.agents.guardrails import sanitize_for_speech
 from app.agents.schemas import InterviewPlan, InterviewStage
 from app.agents.state_machine import StageDecision
+from app.gateway.providers.base import ProviderError
 from app.voice.llm_base import StreamingLLM
 
 if TYPE_CHECKING:
     from app.gateway.cost_ledger import LLMCallRecord
     from app.gateway.router import LLMGateway
+
+logger = logging.getLogger(__name__)
 
 TelemetryHook = Callable[["LLMCallRecord"], Awaitable[None]]
 
@@ -190,16 +194,23 @@ class InterviewerAgent(StreamingLLM):
                 *history[-10:],
                 {"role": "system", "content": f"__MOCK_REPLY__:{grounded_reply}"},
             ]
-            async for delta in self.gateway.stream_text(
-                messages=messages,
-                role="interviewer",
-                session_id=self._session_id,
-                turn_id=self._turn_id,
-                on_call_logged=self._on_call_logged,
-            ):
-                clean = delta.replace("*", "").replace("`", "")
-                if clean:
-                    yield clean
+            said_something = False
+            try:
+                async for delta in self.gateway.stream_text(
+                    messages=messages,
+                    role="interviewer",
+                    session_id=self._session_id,
+                    turn_id=self._turn_id,
+                    on_call_logged=self._on_call_logged,
+                ):
+                    clean = delta.replace("*", "").replace("`", "")
+                    if clean:
+                        said_something = True
+                        yield clean
+            except ProviderError:
+                logger.warning("No LLM available, using the prepared reply", exc_info=True)
+                if not said_something:
+                    yield grounded_reply  # the interview goes on with the right question
             return
 
         if self._use_live_llm:

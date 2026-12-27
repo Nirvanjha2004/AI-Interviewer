@@ -264,6 +264,8 @@ def create_app(cfg: Settings = settings) -> FastAPI:
     @application.post("/api/gateway/chaos")
     async def toggle_gateway_chaos(body: ChaosConfigRequest) -> dict:
         """Toggle a simulated Primary LLM outage to live-test Fallback failover."""
+        if not (cfg.allow_chaos or isinstance(gateway.primary, MockLLMProvider)):
+            raise HTTPException(status_code=403, detail="Outage simulation is turned off.")
         chaos_state["primary_outage"] = body.primary_outage
         if isinstance(gateway.primary, MockLLMProvider):
             gateway.primary.set_outage(body.primary_outage, status_code=503)
