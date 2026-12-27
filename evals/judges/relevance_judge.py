@@ -4,6 +4,7 @@ import re
 from dataclasses import dataclass, field
 from typing import List
 
+from app.agents.words import word_pattern
 from app.documents.briefing import KNOWN_SKILLS
 from evals.models import Finding, SessionResult
 
@@ -41,6 +42,14 @@ def _jaccard(a: set[str], b: set[str]) -> float:
     return len(a & b) / len(a | b) if a and b else 0.0
 
 
+# Wording of the scorer's private notes. The candidate must never hear it.
+_PRIVATE_NOTE = re.compile(r"depth was \d/5|\(\d/5\)|ready to advance", re.I)
+
+
+def spoken_notes(result: SessionResult) -> int:
+    return sum(1 for turn in result.turns if _PRIVATE_NOTE.search(turn.ai_text))
+
+
 def judge_relevance(result: SessionResult) -> RelevanceOutcome:
     """Score every interviewer reply 1-5 on rules a human reviewer would apply.
 
@@ -53,7 +62,7 @@ def judge_relevance(result: SessionResult) -> RelevanceOutcome:
     persona = result.persona
     grounding = {t.topic.lower() for t in result.turns if t.topic and t.topic.lower() not in {"wrap-up", "introduction"}}
     jd_lower = persona.jd_text.lower()
-    grounding |= {skill.lower() for skill in KNOWN_SKILLS if skill.lower() in jd_lower}  # real skills only, not generic JD words
+    grounding |= {skill.lower() for skill in KNOWN_SKILLS if word_pattern(re.escape(skill)).search(jd_lower)}  # real skills only, not generic JD words
     previous_ai: List[set[str]] = [_tokens(result.greeting)]
     seen_quotes: set[str] = set()
     core_topics_asked: set[str] = set()
@@ -104,7 +113,7 @@ def judge_relevance(result: SessionResult) -> RelevanceOutcome:
             score -= 3.0
             notes.append(f"interview went backwards from wrap_up to {turn.stage}")
 
-        # informational: strong, concrete answers that still got a follow-up (known scorer-hint-lag bug)
+        # strong, concrete answers that still got a follow-up
         depth = (turn.evaluation or {}).get("technical_depth", 0)
         if turn.stage == "follow_up" and not vague and not turn.is_injection and depth >= 4:
             out.unneeded_followups += 1

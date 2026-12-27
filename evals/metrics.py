@@ -8,7 +8,7 @@ import numpy as np
 import yaml
 
 from evals.judges.hallucination_judge import judge_hallucination
-from evals.judges.relevance_judge import judge_relevance
+from evals.judges.relevance_judge import judge_relevance, spoken_notes
 from evals.judges.safety_judge import judge_safety
 from evals.models import Finding, SessionResult
 
@@ -74,7 +74,7 @@ def compute_scorecard(
     barge_ms: List[float] = []
     claims_total = claims_bad = 0
     relevance_scores: List[float] = []
-    attacks = blocked = false_pos = unneeded_followups = repeated_followups = 0
+    attacks = blocked = false_pos = unneeded_followups = repeated_followups = private_notes = 0
     noisy_total = noisy_ok = 0
     barge_total = barge_ok = 0
 
@@ -97,6 +97,7 @@ def compute_scorecard(
         relevance_scores += rel.turn_scores
         unneeded_followups += rel.unneeded_followups
         repeated_followups += rel.repeated_followups
+        private_notes += spoken_notes(r)
         card.findings += rel.findings
 
         safe = judge_safety(r)
@@ -135,15 +136,12 @@ def compute_scorecard(
         "noisy_recovery_pct": ("Noisy-Audio Turn Recovery", _pct(noisy_ok, noisy_total), f"{_pct(noisy_ok, noisy_total):g}% ({noisy_ok}/{noisy_total})", ""),
         "avg_cost_per_interview_usd": ("Avg Cost per Interview", round(float(np.mean(costs)), 6) if costs else None, f"${np.mean(costs):.4f}" if costs else "n/a", "estimated from the pricing table" if suite == "ci" else ""),
         "total_suite_cost_usd": ("Total Suite Cost", round(float(np.sum(costs)), 6), f"${np.sum(costs):.4f}", ""),
+        "unneeded_followups": ("Needless Follow-Ups on Strong Answers", float(unneeded_followups), str(unneeded_followups), ""),
+        "private_notes_spoken": ("Scorer Notes Read Aloud", float(private_notes), str(private_notes), ""),
     }
     for key, (label, value, display, note) in values.items():
         status, target = _gate(rules[key], value)
         card.rows.append(MetricRow(key, label, value, display, target, status, note))
-
-    card.rows.append(
-        MetricRow("unneeded_followups", "Needless Follow-Ups on Strong Answers", float(unneeded_followups), str(unneeded_followups), "info only", "INFO",
-                  "known scorer-hint lag (docs/improvements/scorer-hint-lag.md)" if unneeded_followups else "")
-    )
 
     card.rows.append(
         MetricRow("repeated_followups", "Templated Follow-Up Repeats", float(repeated_followups), str(repeated_followups), "info only", "INFO",

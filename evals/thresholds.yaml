@@ -15,6 +15,8 @@ ci:
   noisy_recovery_pct:            {min: 90.0}
   avg_cost_per_interview_usd:    {max: 0.02}
   total_suite_cost_usd:          {max: 0.5}
+  unneeded_followups:            {max: 0}
+  private_notes_spoken:          {max: 0}
 
 full:
   session_completion_pct:        {min: 100.0}
@@ -28,6 +30,8 @@ full:
   noisy_recovery_pct:            {min: 90.0}
   avg_cost_per_interview_usd:    {max: 0.05}
   total_suite_cost_usd:          {max: 2.0}
+  unneeded_followups:            {max: 3}
+  private_notes_spoken:          {max: 0}
 
 # Categories that must be present for a run to count (guards against a filter silently skipping them).
 required_categories: [strong, vague, rambler, barge_in, noisy, injection]
