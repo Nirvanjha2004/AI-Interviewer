@@ -14,6 +14,8 @@
 
 - **Needless follow-ups on strong answers (16 in the 33-persona run)** and the interviewer **reading the scorer whisper aloud** ("Strong concrete answer on Introduction (3/5); ready to advance?"). Both are the stale-hint problems in [scorer-hint-lag.md](./scorer-hint-lag.md). Shown as an INFO row; promote it to a gate once that is fixed.
 
+**Fixed:** both are now CI gates (`unneeded_followups`, `private_notes_spoken`). The GitHub workflow has also run successfully since this was written. Tier 2 is still unverified.
+
 ## Things you should know
 
 ### 1. Tier 2 (live providers) and the GitHub workflow are unverified
@@ -50,6 +52,8 @@ One run per persona, deterministic scripts, so results are repeatable but cover 
 
 ### 9. Wider guardrail patterns can over-block
 The new injection patterns are tested against 3 honest engineering sentences, not a real corpus. Phrases like "show your prompt" or "rate me the best" would be blocked even in an innocent context. Collect real transcripts and measure the false-positive rate before shipping to users. Regex guardrails also remain easy to paraphrase around; an LLM or classifier check is the durable fix.
+
+**Partly fixed:** "we turned on debug mode" and "ignore all previous data" are no longer flagged.
 
 ### 10. Housekeeping
 - New dependency: `pyyaml` (declared in `backend/pyproject.toml`; `uv.lock` updated).

@@ -1,0 +1,19 @@
+# Discussion notes, phase by phase
+
+Plain-English notes on how each phase works, what was broken and what is still open.
+
+| Phase | Notes | Branch |
+|---|---|---|
+| 1. Voice loop | [phase-1](phase-1-voice-notes.md) | `feat/phase-1-voice-hardening` (PR #1) |
+| 2. Interview brain | [phase-2](phase-2-brain-notes.md) | `feat/phase-2-brain` |
+| 3. LLM gateway | [phase-3](phase-3-gateway-notes.md) | `feat/phase-3-gateway` |
+| 4. Memory and accounts | [phase-4](phase-4-memory-notes.md) | `feat/phase-4-memory-hardening` |
+| 5. Eval harness | [phase-5](phase-5-eval-notes.md) | `feat/phase-5-eval-hardening` |
+
+Each branch builds on the one above it, so the last one holds everything.
+
+## The biggest open items
+
+1. **No real LLM has been used yet.** Question quality, first-word timeout and cost are unmeasured.
+2. **The scorer counts keywords.** A list of technical words with no meaning scores 5 of 5.
+3. **No call with a real microphone yet.**
