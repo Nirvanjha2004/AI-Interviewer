@@ -190,7 +190,20 @@ One sentence with Redis, Kafka, Postgres and Kubernetes, spoken by three synthet
 
 This is a small sample. Try it with real voices and accents before deciding.
 
-**Proposed fix:** use nova-3 and pass the skills from the job description and resume as key terms. Check the price difference first.
+**Proposed fix:** use nova-3 and pass the skills from the job description and resume as key terms. The change is not approved yet.
+
+**Price check (27 Dec 2026, deepgram.com/pricing, pay as you go, streaming):**
+
+| Setup | Per minute | 30 minutes of audio |
+|---|---|---|
+| nova-2 (current; page gives $0.35/hour) | $0.0058 | $0.175 |
+| nova-3, English | $0.0048 | $0.144 |
+| nova-3, English + key terms ($0.0013 extra) | $0.0061 | $0.183 |
+| nova-3, multilingual + key terms | $0.0071 | $0.213 |
+
+- The nova-3 prices are promotional, with no end date given. At the old price ($0.0077), English + key terms would be $0.27 for 30 minutes.
+- Key terms do not work with nova-2. The limit is 500 tokens in total; Deepgram advises 20-50 terms.
+- Key terms show up in Deepgram's usage records, so send only skill names, never personal details from the resume.
 
 ## 9. The first sound of a live reply is slow
 
