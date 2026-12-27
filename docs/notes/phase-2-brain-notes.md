@@ -76,3 +76,30 @@ The scorer grades in the background, so its grade is always one answer late.
 **Before:** the AI said "Depth was 2/5 on Python; ask how they measured..." to the candidate.
 
 **Now:** the note only goes into a real LLM's instructions. With the mock LLM the AI asks a plain follow-up, worded differently the second time.
+
+## Part 2: the interviewer, in plain English
+
+The state machine decides **what** to do. The interviewer decides **how to say it**.
+
+- With a real LLM, it writes an instruction for it: the role, three resume highlights, the job's skills, the current stage, and voice rules (1-3 short sentences, one question, no lists).
+- With the mock LLM, it uses ready-made sentences.
+
+## Part 3: the scorer, in plain English
+
+It grades each answer from 1 to 5 in the background. It does **not** understand the answer. It counts technical words and numbers, and looks at the length.
+
+## More fixes: match whole words only
+
+The code looked for letters anywhere inside a word.
+
+| What happened | Why | Now |
+|---|---|---|
+| "little problems in our systems" got 4 of 5 | "ms" is inside "systems", "ttl" inside "little" | 2 of 5 |
+| "nine hundred milliseconds" got no credit for a number | Speech-to-text writes numbers as words | Counted |
+| "draws graphs" and "tax laws" made an AWS question | "aws" is inside both | Whole words only |
+| "Hi RESUME, thanks for joining" | The first line was a heading | Headings are skipped |
+| The role was "About the job" | Same | The first short line that names a role |
+| A broken PDF crashed the request | The error was not caught | A clear message |
+| "Okay, bye" after the wrap-up was graded | Every sentence was graded | Not graded |
+
+**Still true:** a list of technical words with no meaning gets 5 of 5. Only a real LLM scorer can fix that.

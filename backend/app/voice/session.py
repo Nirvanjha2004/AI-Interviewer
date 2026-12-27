@@ -512,7 +512,8 @@ class VoiceSession:
             )
 
             # Fire Silent Scorer asynchronously — ZERO milliseconds added to voice TTFA!
-            if decision.reason != "repeat_requested":  # asking to hear it again is not an answer
+            # Asking to hear it again, or saying goodbye after the wrap-up, is not an answer.
+            if decision.reason not in ("repeat_requested", "interview_complete"):
                 self._spawn_bg_scorer(
                     turn_id=turn_id,
                     answered_stage=answered_stage,

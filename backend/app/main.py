@@ -299,6 +299,11 @@ def create_app(cfg: Settings = settings) -> FastAPI:
         elif resume_text:
             cleaned_resume = normalize_text(resume_text)
 
+        if not cleaned_resume and resume_file is not None:
+            raise HTTPException(
+                status_code=400,
+                detail="We found no text in that file (is it a scan?). Please paste your resume instead.",
+            )
         if not cleaned_resume:
             raise HTTPException(
                 status_code=400, detail="Please upload a Resume file or paste Resume text."

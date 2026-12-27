@@ -4,6 +4,7 @@ import re
 from typing import List
 
 from app.agents.guardrails import detect_prompt_injection
+from app.agents.words import word_pattern
 from app.agents.schemas import (
     FinalScorecard,
     InterviewPlan,
@@ -11,36 +12,22 @@ from app.agents.schemas import (
     TurnEvaluation,
 )
 
-TECHNICAL_SIGNALS = (
-    "latency",
-    "p95",
-    "p99",
-    "index",
-    "explain",
-    "cache",
-    "ttl",
-    "lock",
-    "queue",
-    "retry",
-    "timeout",
-    "backoff",
-    "trade-off",
-    "tradeoff",
-    "throughput",
-    "memory",
-    "cpu",
-    "replica",
-    "partition",
-    "shard",
-    "idempotent",
-    "rate limit",
-    "circuit breaker",
-    "backpressure",
-    "deadlock",
-    "transaction",
-    "percent",
-    "%",
-    "ms",
+# One entry per idea, with the forms people actually say. Matched as whole words.
+TECHNICAL_SIGNALS = tuple(
+    word_pattern(expression)
+    for expression in (
+        r"latency|latencies", r"p95", r"p99", r"percentiles?", r"index(?:es|ed|ing)?",
+        r"explain(?:ed)?", r"cach(?:e|es|ed|ing)", r"ttls?", r"lock(?:s|ed|ing)?", r"queu(?:e|es|ed|ing)",
+        r"retry|retries|retried", r"timeouts?", r"backoff", r"trade[- ]?offs?", r"throughput", r"memory",
+        r"cpu", r"replica(?:s|ted|tion)?", r"partition(?:s|ed|ing)?", r"shard(?:s|ed|ing)?",
+        r"idempoten(?:t|cy)", r"rate[- ]limit(?:s|ed|er|ing)?", r"circuit breakers?", r"backpressure",
+        r"deadlocks?", r"transactions?", r"percent|%", r"ms|milliseconds?",
+    )
+)
+# Speech-to-text often writes numbers as words.
+SPOKEN_METRIC = word_pattern(
+    r"(?:one|two|three|four|five|six|seven|eight|nine|ten|twenty|thirty|forty|fifty|sixty|seventy|"
+    r"eighty|ninety|hundred|thousand|million|half)\s+(?:percent|milliseconds?|seconds?|requests|users)"
 )
 
 
@@ -86,8 +73,8 @@ class ScorerAgent:
             return ev
 
         # Count concrete engineering signals & quantitative metrics
-        signal_hits = sum(1 for sig in TECHNICAL_SIGNALS if sig in lower)
-        has_numbers = bool(re.search(r"\b\d+", answer))
+        signal_hits = sum(1 for signal in TECHNICAL_SIGNALS if signal.search(answer))
+        has_numbers = bool(re.search(r"\b\d+", answer) or SPOKEN_METRIC.search(answer))
         resume_words = {
             w.lower()
             for h in self.plan.resume_highlights
