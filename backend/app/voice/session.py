@@ -68,7 +68,7 @@ class VoiceSession:
         scorer: Optional[ScorerAgent] = None,
         on_wrap_up: Optional[WrapUpHook] = None,
         clock: Callable[[], float] = time.monotonic,
-        interrupt_decision_ms: int = 1000,
+        interrupt_decision_ms: int = 1300,
     ) -> None:
         self.session_id = session_id or str(uuid.uuid4())
         self._emit = emit

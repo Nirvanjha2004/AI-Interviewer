@@ -42,7 +42,7 @@ The browser never talks to Deepgram.
 | Decision | Why |
 |---|---|
 | Voice pauses the AI, words stop it | "yeah" and noise should not cut the AI off |
-| Pause for up to 1000ms | Deepgram sends interim words about once a second |
+| Pause for up to 1300ms | Real Deepgram words came 0.6-1.1s after the pause |
 | No Silero VAD for now | It adds a dependency; try words and an adaptive threshold first |
 | Mock STT keeps the loudness rule | It invents words for any sound |
 
@@ -68,8 +68,18 @@ If Deepgram cannot be reached at all, the call stays open and the user is asked 
 
 Sending mic audio all the time would also keep it open, but silence is then billed as audio. It is still an option for the noise problem.
 
+## First test with the real Deepgram service
+
+- Working: nods, "wait", 18 seconds of silence, and a dropped line.
+- The test found a bug the fake server hid: the last words of answers were cut, because we asked for the final text too early. Fixed: 32 of 32 runs were complete.
+- "Redis" is often misheard. nova-3 with key terms did best in a small test.
+- The first sound of a reply takes about a second. This is slower than our target.
+- The API key is only in `backend/.env`, which git ignores. Tests are pinned to mock providers, so they never spend money.
+
 ## Open
 
+- [ ] Misheard technical words (item 8)
+- [ ] Slow first audio (item 9)
 - [x] Deepgram idle disconnect (item 6)
 - [ ] Rest of the noise problem (item 3)
 - [ ] Hindi/Hinglish words such as "haan" and "ruko" in the interruption word list

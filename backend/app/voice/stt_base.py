@@ -98,8 +98,12 @@ class DeepgramStreamingSTT(StreamingSTT):
 
     MAX_UNCONFIRMED_CHUNKS = 3000  # one minute of 20ms chunks
     CONNECT_TIMEOUT_S = 3.0
-    FINALIZE_WAIT_S = 0.08
-    FINALIZE_AFTER_RESEND_WAIT_S = 2.0
+    FINALIZE_WAIT_S = 2.0  # at most: we stop waiting as soon as the last words arrive
+    # Finalize cuts a word that is still being processed. Deepgram normally ends the text by
+    # itself once it hears the pause, so give it this long before asking.
+    PAUSE_DETECTION_S = 0.5
+    # A turn ends with 600ms of silence, so this much missing at the end holds no words.
+    UNTRANSCRIBED_OK_S = 0.6
 
     def __init__(
         self,
@@ -123,10 +127,12 @@ class DeepgramStreamingSTT(StreamingSTT):
         self._tasks: List[asyncio.Task] = []
         self._latest_partial: str = ""
         self._final_segments: List[str] = []
-        self._finalized = asyncio.Event()
+        self._got_final = asyncio.Event()
         # Audio of this turn without a final transcript: (where it ends on this connection, pcm)
         self._unconfirmed: Deque[Tuple[float, bytes]] = deque(maxlen=self.MAX_UNCONFIRMED_CHUNKS)
         self._sent_s: float = 0.0
+        self._covered_s: float = 0.0  # audio with a final transcript on this connection
+        self._turn_start_s: float = 0.0  # where this turn starts on this connection
         self._last_send: float = 0.0
         self._next_try: float = 0.0
 
@@ -140,7 +146,7 @@ class DeepgramStreamingSTT(StreamingSTT):
             open_timeout=self.CONNECT_TIMEOUT_S,
         )
         self._ws = ws
-        self._sent_s = 0.0
+        self._sent_s = self._covered_s = self._turn_start_s = 0.0
         self._tasks = [
             asyncio.create_task(self._read_loop(ws)),
             asyncio.create_task(self._keepalive_loop(ws)),
@@ -206,18 +212,21 @@ class DeepgramStreamingSTT(StreamingSTT):
         alts = (channel.get("alternatives") or []) if isinstance(channel, dict) else []
         if not alts:
             return
+        covered_s = msg.get("start", 0.0) + msg.get("duration", 0.0)
+        if 0 < covered_s <= self._turn_start_s + 1e-6:
+            return  # late result for an earlier turn
         transcript = (alts[0].get("transcript") or "").strip()
         if msg.get("is_final"):
+            self._covered_s = covered_s
             if transcript:
                 self._final_segments.append(transcript)
                 self._latest_partial = " ".join(self._final_segments)
-            covered_s = msg.get("start", 0.0) + msg.get("duration", 0.0)
             while self._unconfirmed and self._unconfirmed[0][0] <= covered_s + 1e-6:
                 self._unconfirmed.popleft()
         elif transcript:
             self._latest_partial = " ".join([*self._final_segments, transcript])
-        if msg.get("from_finalize"):
-            self._finalized.set()
+        if msg.get("is_final"):
+            self._got_final.set()
 
     # ── StreamingSTT ────────────────────────────────────────────────────
 
@@ -225,6 +234,7 @@ class DeepgramStreamingSTT(StreamingSTT):
         self._latest_partial = ""
         self._final_segments = []
         self._unconfirmed.clear()
+        self._turn_start_s = self._sent_s
 
     async def feed_audio(self, pcm_bytes: bytes) -> Optional[str]:
         if self._ws is not None:
@@ -239,34 +249,47 @@ class DeepgramStreamingSTT(StreamingSTT):
         return self._latest_partial or None
 
     async def finalize(self) -> str:
-        if self._ws is not None or self._unconfirmed:
-            await self._flush()
-        text = " ".join(self._final_segments).strip() or self._latest_partial.strip()
+        await self._flush()
+        text = self._latest_partial  # final segments, plus any words not final yet
         self.start_turn()
         return text
 
     async def _flush(self) -> None:
-        """Ask for the final transcript of everything sent so far."""
-        self._finalized.clear()
-        message = json.dumps({"type": "Finalize"})
-        if self._ws is not None:
+        """Ask for the transcript of the audio that has none yet, and wait for it."""
+        if not self._unconfirmed:
+            return
+        for _ in range(2):  # the second try is for a line that dropped
+            if self._ws is None and not await self._reconnect():
+                return
             try:
-                await self._ws.send(message)
-                await asyncio.sleep(self.FINALIZE_WAIT_S)
+                await asyncio.wait_for(self._finalize_all(), timeout=self.FINALIZE_WAIT_S)
+                return
+            except asyncio.TimeoutError:
                 return
             except websockets.ConnectionClosed:
-                pass
-        if not self._unconfirmed:
-            await self._disconnect()
-            return
-        # The line dropped: this is the last chance to get this answer transcribed.
-        if await self._reconnect():
-            with contextlib.suppress(websockets.ConnectionClosed, asyncio.TimeoutError):
-                assert self._ws is not None
-                await self._ws.send(message)
-                await asyncio.wait_for(
-                    self._finalized.wait(), timeout=self.FINALIZE_AFTER_RESEND_WAIT_S
-                )
+                await self._disconnect()
+
+    async def _finalize_all(self) -> None:
+        """Return once all speech of this turn has a final transcript."""
+        assert self._ws is not None
+        while not self._all_transcribed():
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(self._wait_until_transcribed(), self.PAUSE_DETECTION_S)
+                return
+            self._got_final.clear()
+            await self._ws.send(json.dumps({"type": "Finalize"}))
+            await self._got_final.wait()
+
+    async def _wait_until_transcribed(self) -> None:
+        while not self._all_transcribed():
+            self._got_final.clear()
+            await self._got_final.wait()
+
+    def _all_transcribed(self) -> bool:
+        waiting_s = self._sent_s - max(self._covered_s, self._turn_start_s)
+        return not self._unconfirmed or (
+            self._covered_s > self._turn_start_s and waiting_s <= self.UNTRANSCRIBED_OK_S + 1e-6
+        )
 
     async def close(self) -> None:
         if self._ws is not None:

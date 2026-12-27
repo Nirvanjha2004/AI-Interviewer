@@ -1,8 +1,8 @@
 # Phase 1 Voice Loop: known gaps, why they happen, and proposed fixes
 
-**Status:** Items 1, 2, 4, 5 and 6 fixed with TDD (Dec 2026) · item 3 partly fixed · **Found in:** Phase 1 review, Dec 2026 · Related: [Phase 1 plan, section 6](../phases/phase-1-voice-loop/plan.md)
+**Status:** Items 1, 2, 4, 5, 6 and 7 fixed with TDD (Dec 2026) · item 3 partly fixed · items 8 and 9 open · **Found in:** Phase 1 review, Dec 2026 · Related: [Phase 1 plan, section 6](../phases/phase-1-voice-loop/plan.md)
 
-Ordered by priority. For fixed items, "What the user sees" and "Why it happens" describe the behaviour **before** the fix. The main case of each item was reproduced with a throwaway script driving `VoiceSession` / `VoiceActivityDetector` with mock providers and synthetic audio. The greeting part of item 1 comes from reading the code. Nothing here was tested with a real mic or cloud STT/TTS.
+Ordered by priority. For fixed items, "What the user sees" and "Why it happens" describe the behaviour **before** the fix. The main case of each item was reproduced with a throwaway script driving `VoiceSession` / `VoiceActivityDetector` with mock providers and synthetic audio. The greeting part of item 1 comes from reading the code. Items 7-9 were found later with the real Deepgram service and synthetic speech. Nothing was tested with a real mic.
 
 | # | Gap | What the script showed (before any fix) | Status |
 |---|---|---|---|
@@ -12,6 +12,9 @@ Ordered by priority. For fixed items, "What the user sees" and "Why it happens" 
 | 4 | "yeah" / "hmm" stops the AI | A "yeah" utterance during a reply triggered `audio.clear` | Fixed (live STT only) |
 | 5 | TTFA leaves out the end-of-turn wait | TTFA reported 0.44ms, although 600ms of silence had to pass first | Fixed |
 | 6 | Live STT disconnects after about 10s without speech | With a fake Deepgram that closes when idle, the next speech closed the user's call too | Fixed |
+| 7 | The last words of an answer were cut (live STT) | Real Deepgram: "…in our payment service" became "Used Rudy's for" | Fixed |
+| 8 | Technical words are misheard (live STT) | Real Deepgram: "Redis" became "Rides", "release" or "reduce" | Open |
+| 9 | The first sound of a live reply is slow | Real Deepgram TTS: about 0.9-1.2s to first audio | Open |
 
 ## How we fix these: test-driven development
 
@@ -109,9 +112,9 @@ Silero VAD stays a later option if real calls still show problems. It would add 
 **TDD (done):** `backend/tests/test_word_barge_in.py`, `frontend/src/lib/__tests__/playerPause.test.ts`
 
 - **Red:** the word table above; pause and resume; noise; words that arrive late or only in the final transcript; muting or typing while paused; the playback clock stands still while paused; the player loses no chunks.
-- **Green:** `backend/app/voice/interruption.py` classifies the words. New `audio.pause` / `audio.resume` messages. `VoiceSession` resumes after `INTERRUPT_DECISION_MS` (1000ms) without words, and later words can still stop the AI.
+- **Green:** `backend/app/voice/interruption.py` classifies the words. New `audio.pause` / `audio.resume` messages. `VoiceSession` resumes after `INTERRUPT_DECISION_MS` (1300ms) without words, and later words can still stop the AI.
 
-**Why 1000ms:** [Deepgram's docs](https://developers.deepgram.com/docs/interim-results) say interim results arrive about once a second. A shorter pause would often end before the words arrive. Tune it with real calls.
+**Why 1300ms:** [Deepgram's docs](https://developers.deepgram.com/docs/interim-results) say interim results arrive about once a second. With the real service they came 0.6-1.1s after the pause, so 1000ms sometimes ended just too early. Tune it with real calls.
 
 **Known limits:**
 
@@ -157,10 +160,52 @@ Example: 600ms wait + 480ms TTFA = about 1080ms of silence, plus network.
 - A wrong API key also shows the banner. The backend log has the error type.
 - There is no automated test for the banner itself.
 
+## 7. The last words of an answer were cut (live STT)
+
+**Why it happened:** at the end of a turn we sent `Finalize` and waited a fixed 80ms. Two things were wrong:
+
+- The last words took longer than 80ms to arrive.
+- Waiting longer was not enough. Deepgram is still processing the last word at that moment, and `Finalize` cuts through it. "Service" was lost in 5 of 24 live runs.
+
+**TDD (done):** `backend/tests/test_deepgram_connection.py`
+
+- **Red:** a slow final transcript; one that covers only part of the audio; one that never comes; a very late one that must not leak into the next answer; no `Finalize` while the last word is still being transcribed.
+- **Green:** give Deepgram up to 500ms to notice the pause and finish by itself. Send `Finalize` only after that. Wait 2 seconds at most, and then keep the words heard so far.
+- **Live check:** the last word was there in 32 of 32 runs.
+
+**Cost:** STT at the end of a turn now takes about 0.6-0.8s instead of 0.09s. The user has already waited 600ms of silence by then, so part of this could be saved by using Deepgram's own pause detection to end the turn.
+
+## 8. Technical words are misheard (live STT)
+
+**Why it matters:** the scorer grades the text, so "I used reduce for caching" can cost the candidate points.
+
+One sentence with Redis, Kafka, Postgres and Kubernetes, spoken by three synthetic voices:
+
+| Setup | "Redis" right | "Postgres" right |
+|---|---|---|
+| nova-2 (current) | 0 of 3 | 2 of 3 |
+| nova-2 + keywords | 1 of 3 | 2 of 3 |
+| nova-3 | 0 of 3 | 2 of 3 |
+| nova-3 + keyterms | 2 of 3 | 3 of 3 |
+
+This is a small sample. Try it with real voices and accents before deciding.
+
+**Proposed fix:** use nova-3 and pass the skills from the job description and resume as key terms. Check the price difference first.
+
+## 9. The first sound of a live reply is slow
+
+**What we measured:** about 0.9-1.2s from text to first audio, on top of 0.6-0.8s for the last words (item 7). That is about 1.5-2s before the LLM is counted. The target is 950ms at p95.
+
+**Possible cause (not confirmed):** `DeepgramAuraStreamingTTS` opens a new HTTPS connection for every clause. Measure with one shared connection first. Twice a reply also took more than 15 seconds to generate; the cause is unknown.
+
 ## What is left
 
-**Item 3**, the two steps above.
+1. **Item 8**, because it affects scores.
+2. **Item 9**.
+3. **Item 3**, the two steps above.
 
 ## Before calling this verified
 
-Defaults are mock: scripted captions, scripted replies and a tone instead of a voice. Run at least one real call with a mic and live STT, LLM and TTS providers, once with headphones and once with laptop speakers to check for echo.
+**Done with real Deepgram STT and TTS** (synthetic speech, fake LLM, no browser): a normal answer, a nod over the AI, "wait" over the AI, 18 seconds of silence, and a line dropped mid-sentence. A very short "yeah" (0.24s clip) did not pause the AI at all.
+
+**Still to do:** run at least one real call with a mic and live STT, LLM and TTS providers, once with headphones and once with laptop speakers to check for echo.
