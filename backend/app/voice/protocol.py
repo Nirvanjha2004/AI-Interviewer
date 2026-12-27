@@ -61,6 +61,13 @@ class STTFinalEvent(BaseModel):
     text: str
 
 
+class STTStatusEvent(BaseModel):
+    """Speech recognition went down or came back. The candidate can type in the meantime."""
+
+    type: Literal["stt.status"] = "stt.status"
+    available: bool
+
+
 class AITextDeltaEvent(BaseModel):
     """Streamed words from the AI Interviewer as it speaks."""
 
@@ -160,6 +167,7 @@ ServerEvent = Union[
     VADStatusEvent,
     STTPartialEvent,
     STTFinalEvent,
+    STTStatusEvent,
     AITextDeltaEvent,
     AudioChunkEvent,
     AudioClearEvent,

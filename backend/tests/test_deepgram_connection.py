@@ -1,0 +1,214 @@
+"""Phase 1 follow-up #6: the Deepgram connection survives silence, and a drop does not end the call.
+Uses a local fake Deepgram server over a real WebSocket."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+
+import numpy as np
+import pytest
+import websockets
+
+from app.voice.llm_base import MockStreamingLLM
+from app.voice.session import VoiceSession
+from app.voice.stt_base import DeepgramStreamingSTT
+from app.voice.tts_base import MockStreamingTTS
+from app.voice.vad import VoiceActivityDetector
+
+
+def chunk(n: int) -> bytes:
+    return np.full(320, 8000 + n, dtype=np.int16).tobytes()
+
+
+class FakeDeepgram:
+    """Closes a connection that stays idle, and answers Finalize with what it heard."""
+
+    def __init__(self, idle_s: float = 10.0) -> None:
+        self.idle_s = idle_s
+        self.audio: list[list[bytes]] = []  # per connection
+        self.texts: list[dict] = []
+        self.sockets: list = []
+        self.server = None
+        self.port = 0
+
+    async def start(self) -> None:
+        self.server = await websockets.serve(self._handle, "127.0.0.1", self.port)
+        self.port = self.server.sockets[0].getsockname()[1]
+
+    async def stop(self) -> None:
+        self.server.close()
+        await self.server.wait_closed()
+
+    @property
+    def url(self) -> str:
+        return f"ws://127.0.0.1:{self.port}"
+
+    async def _handle(self, ws) -> None:
+        heard: list[bytes] = []
+        self.audio.append(heard)
+        self.sockets.append(ws)
+        with contextlib.suppress(websockets.ConnectionClosed):
+            while True:
+                try:
+                    msg = await asyncio.wait_for(ws.recv(), self.idle_s)
+                except asyncio.TimeoutError:
+                    await ws.close(1011, "NET-0001")
+                    return
+                if isinstance(msg, bytes):
+                    heard.append(msg)
+                    continue
+                self.texts.append(json.loads(msg))
+                if self.texts[-1]["type"] == "Finalize":
+                    await self.say(f"heard {len(heard)} chunks", 0, len(heard), from_finalize=True)
+
+    async def say(self, text: str, first: int, count: int, **extra) -> None:
+        """A final result that covers `count` 20ms chunks from chunk `first` of the connection."""
+        await self.sockets[-1].send(json.dumps({
+            "channel": {"alternatives": [{"transcript": text}]},
+            "is_final": True, "start": first * 0.02, "duration": count * 0.02, **extra,
+        }))
+
+
+@pytest.fixture
+async def deepgram():
+    server = FakeDeepgram()
+    await server.start()
+    yield server
+    await server.stop()
+
+
+def make_stt(server: FakeDeepgram, **kwargs) -> DeepgramStreamingSTT:
+    return DeepgramStreamingSTT(api_key="fake", base_url=server.url, **kwargs)
+
+
+async def test_keepalive_holds_the_line_through_a_long_silence(deepgram):
+    deepgram.idle_s = 0.3
+    stt = make_stt(deepgram, keepalive_s=0.05)
+    stt.start_turn()
+    await stt.feed_audio(chunk(1))
+    await asyncio.sleep(0.8)
+    await stt.feed_audio(chunk(2))
+    await asyncio.sleep(0.05)
+    assert deepgram.audio == [[chunk(1), chunk(2)]]  # still the first connection
+    assert {"type": "KeepAlive"} in deepgram.texts
+    await stt.close()
+
+
+async def test_no_keepalive_while_audio_is_flowing(deepgram):
+    stt = make_stt(deepgram, keepalive_s=0.2)
+    stt.start_turn()
+    for i in range(20):
+        await stt.feed_audio(chunk(i))
+        await asyncio.sleep(0.02)
+    assert deepgram.texts == []
+    await stt.close()
+
+
+async def test_a_drop_mid_sentence_reconnects_and_loses_no_audio(deepgram):
+    stt = make_stt(deepgram)
+    stt.start_turn()
+    for i in range(5):
+        await stt.feed_audio(chunk(i))
+    await asyncio.sleep(0.05)
+    await deepgram.sockets[0].close(1011)
+    for i in range(5, 8):
+        await stt.feed_audio(chunk(i))
+    assert await stt.finalize() == "heard 8 chunks"
+    assert deepgram.audio[1] == [chunk(i) for i in range(8)]
+    await stt.close()
+
+
+async def test_words_already_confirmed_are_kept_and_not_sent_twice(deepgram):
+    stt = make_stt(deepgram)
+    stt.start_turn()
+    for i in range(5):
+        await stt.feed_audio(chunk(i))
+    await deepgram.say("I used Redis", 0, 3)
+    await asyncio.sleep(0.05)
+    await deepgram.sockets[0].close(1011)
+    await stt.feed_audio(chunk(5))
+    assert await stt.finalize() == "I used Redis heard 3 chunks"
+    assert deepgram.audio[1] == [chunk(3), chunk(4), chunk(5)]
+    await stt.close()
+
+
+async def test_a_drop_just_before_the_turn_ends_still_gives_the_transcript(deepgram):
+    stt = make_stt(deepgram)
+    stt.start_turn()
+    for i in range(5):
+        await stt.feed_audio(chunk(i))
+    await asyncio.sleep(0.05)
+    await deepgram.sockets[0].close(1011)
+    assert await stt.finalize() == "heard 5 chunks"
+    await stt.close()
+
+
+async def test_audio_of_a_finished_turn_is_not_sent_again(deepgram):
+    stt = make_stt(deepgram)
+    stt.start_turn()
+    await stt.feed_audio(chunk(1))
+    await stt.finalize()
+    await deepgram.sockets[0].close(1011)
+    stt.start_turn()
+    await stt.feed_audio(chunk(2))
+    await asyncio.sleep(0.05)
+    assert deepgram.audio[1] == [chunk(2)]
+    await stt.close()
+
+
+async def test_call_survives_an_outage_tells_the_user_and_recovers(deepgram):
+    events: list[dict] = []
+
+    async def emit(event: dict) -> None:
+        events.append(event)
+
+    def status() -> list[bool]:
+        return [e["available"] for e in events if e["type"] == "stt.status"]
+
+    session = VoiceSession(
+        emit=emit, vad=VoiceActivityDetector(), stt=make_stt(deepgram, retry_after_s=0.05),
+        llm=MockStreamingLLM(token_delay_s=0), tts=MockStreamingTTS(chunk_delay_s=0),
+    )
+    for i in range(12):
+        await session.handle_audio_chunk(chunk(i))
+    assert status() == []
+
+    await deepgram.sockets[0].close(1011)
+    await deepgram.stop()
+    for i in range(12, 15):
+        await session.handle_audio_chunk(chunk(i))
+    assert status() == [False]  # told once, and nothing was raised
+
+    await deepgram.start()
+    await asyncio.sleep(0.1)
+    await session.handle_audio_chunk(chunk(15))
+    assert status() == [False, True]
+    for _ in range(30):
+        await session.handle_audio_chunk(bytes(640))
+    final = next(e for e in events if e["type"] == "stt.final")
+    assert final["text"] == f"heard {16 + 29} chunks"  # nothing from the outage was lost
+    await session.close()
+
+
+async def test_retries_are_spaced_out_during_an_outage(deepgram):
+    stt = make_stt(deepgram, retry_after_s=60)
+    await deepgram.stop()
+    attempts = 0
+    connect = stt._connect
+
+    async def counting():
+        nonlocal attempts
+        attempts += 1
+        await connect()
+
+    stt._connect = counting
+    stt.start_turn()
+    for i in range(10):
+        assert await stt.feed_audio(chunk(i)) is None
+    assert attempts == 1
+    assert stt.available is False
+    assert await stt.finalize() == ""
+    await stt.close()
+    await deepgram.start()

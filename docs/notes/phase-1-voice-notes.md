@@ -46,7 +46,7 @@ The browser never talks to Deepgram.
 | No Silero VAD for now | It adds a dependency; try words and an adaptive threshold first |
 | Mock STT keeps the loudness rule | It invents words for any sound |
 
-## Problem: Deepgram closes when it hears nothing
+## Problem (fixed): Deepgram closes when it hears nothing
 
 Deepgram closes its connection after about 10 seconds without audio or a `KeepAlive` message.
 
@@ -61,14 +61,16 @@ It is the gap since the last audio that counts, not only the length of the AI's 
 
 **Fix, in two parts:**
 
-1. Send `{"type": "KeepAlive"}` as a text message every 3-5 seconds while idle.
-2. If the connection still drops, reconnect and send the audio again, so the user's call survives.
+1. **KeepAlive** prevents the drop: `{"type": "KeepAlive"}` is sent after 4 idle seconds.
+2. **Reconnect** repairs a drop from a network or server problem. The audio without a transcript is sent again, so the sentence is not lost.
+
+If Deepgram cannot be reached at all, the call stays open and the user is asked to type.
 
 Sending mic audio all the time would also keep it open, but silence is then billed as audio. It is still an option for the noise problem.
 
 ## Open
 
-- [ ] Deepgram idle disconnect (item 6)
+- [x] Deepgram idle disconnect (item 6)
 - [ ] Rest of the noise problem (item 3)
 - [ ] Hindi/Hinglish words such as "haan" and "ruko" in the interruption word list
 - [ ] One real call with a mic and live providers, with headphones and with speakers

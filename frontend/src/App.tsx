@@ -100,6 +100,7 @@ export default function App() {
   const [bargeInCount, setBargeInCount] = useState(0);
   const [devText, setDevText] = useState("");
   const [micError, setMicError] = useState<string | null>(null);
+  const [sttDown, setSttDown] = useState(false);
 
   // Phase 2 Multi-Agent Brain state
   const [plan, setPlan] = useState<InterviewPlan | null>(null);
@@ -161,6 +162,10 @@ export default function App() {
           ...prev,
           { id: `u-${ev.turn_id}`, role: "user", turnId: ev.turn_id, text: ev.text },
         ]);
+        break;
+
+      case "stt.status":
+        setSttDown(!ev.available);
         break;
 
       case "ai.text_delta":
@@ -251,6 +256,7 @@ export default function App() {
     setLlmCalls([]);
     setBargeInCount(0);
     setMetrics(null);
+    setSttDown(false);
     setStartedAt(Date.now());
     setAiState("idle");
 
@@ -290,6 +296,7 @@ export default function App() {
     setMuted(false);
     setAiState("idle");
     setStartedAt(null);
+    setSttDown(false);
   };
 
   const toggleMute = () => {
@@ -358,6 +365,11 @@ export default function App() {
           <button type="button" className="link-btn" onClick={() => void checkBackend(API_BASE_URL).then(setBackendUp)}>
             Try again
           </button>
+        </div>
+      )}
+      {isConnected && sttDown && (
+        <div className="status-banner" role="alert">
+          We can't hear you right now. Type your answer while we try to reconnect.
         </div>
       )}
       {connState === "lost" && (

@@ -24,6 +24,7 @@ from app.voice.protocol import (
     MetricsTurnEvent,
     STTFinalEvent,
     STTPartialEvent,
+    STTStatusEvent,
     ScorerTurnEvaluatedEvent,
     StageChangedEvent,
     TelemetryLLMCallEvent,
@@ -94,6 +95,7 @@ class VoiceSession:
         self._preroll: Deque[bytes] = deque(
             maxlen=vad.min_speech_chunks - 1 + PREROLL_ONSET_CHUNKS
         )
+        self._stt_available: bool = True  # what the browser was last told
         # Voice was heard over the AI, but no words have proven a real interruption yet.
         self._undecided: bool = False
         self._any_word_interrupts: bool = False
@@ -180,6 +182,7 @@ class VoiceSession:
             for chunk in (*self._preroll, pcm_bytes):
                 partial = await self.stt.feed_audio(chunk) or partial
             self._preroll.clear()
+            await self._report_stt_status()
             if partial:
                 await self._emit(
                     STTPartialEvent(turn_id=self._listening_turn_id, text=partial).model_dump()
@@ -194,6 +197,7 @@ class VoiceSession:
                 turn_id, silence_ms=self.vad.end_of_turn_silence_ms
             )
             final_text = (await self.stt.finalize()).strip()
+            await self._report_stt_status()
             self.latency.mark_stt_final(turn_id)
             if self._undecided:
                 if not self._takes_the_floor(final_text):
@@ -219,6 +223,11 @@ class VoiceSession:
         self.latency.mark_stt_final(turn_id)
         await self._emit(STTFinalEvent(turn_id=turn_id, text=cleaned).model_dump())
         await self._start_ai_response(turn_id, cleaned)
+
+    async def _report_stt_status(self) -> None:
+        if self.stt.available != self._stt_available:
+            self._stt_available = self.stt.available
+            await self._emit(STTStatusEvent(available=self._stt_available).model_dump())
 
     def _takes_the_floor(self, text: str) -> bool:
         """Is this a turn of its own, rather than a nod while the AI talks?"""

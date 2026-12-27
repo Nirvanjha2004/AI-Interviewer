@@ -1,6 +1,6 @@
 # Phase 1 Voice Loop: known gaps, why they happen, and proposed fixes
 
-**Status:** Items 1, 2, 4 and 5 fixed with TDD (Dec 2026) · item 3 partly fixed · item 6 open · **Found in:** Phase 1 review, Dec 2026 · Related: [Phase 1 plan, section 6](../phases/phase-1-voice-loop/plan.md)
+**Status:** Items 1, 2, 4, 5 and 6 fixed with TDD (Dec 2026) · item 3 partly fixed · **Found in:** Phase 1 review, Dec 2026 · Related: [Phase 1 plan, section 6](../phases/phase-1-voice-loop/plan.md)
 
 Ordered by priority. For fixed items, "What the user sees" and "Why it happens" describe the behaviour **before** the fix. The main case of each item was reproduced with a throwaway script driving `VoiceSession` / `VoiceActivityDetector` with mock providers and synthetic audio. The greeting part of item 1 comes from reading the code. Nothing here was tested with a real mic or cloud STT/TTS.
 
@@ -11,7 +11,7 @@ Ordered by priority. For fixed items, "What the user sees" and "Why it happens" 
 | 3 | Any loud sound counts as speech | White noise triggered `SPEECH_START` | Partly fixed by item 4 |
 | 4 | "yeah" / "hmm" stops the AI | A "yeah" utterance during a reply triggered `audio.clear` | Fixed (live STT only) |
 | 5 | TTFA leaves out the end-of-turn wait | TTFA reported 0.44ms, although 600ms of silence had to pass first | Fixed |
-| 6 | Live STT disconnects after about 10s without speech | With a fake Deepgram that closes when idle, the next speech closed the user's call too | Open |
+| 6 | Live STT disconnects after about 10s without speech | With a fake Deepgram that closes when idle, the next speech closed the user's call too | Fixed |
 
 ## How we fix these: test-driven development
 
@@ -144,12 +144,22 @@ Example: 600ms wait + 480ms TTFA = about 1080ms of silence, plus network.
 
 **Fix:** send `KeepAlive` every 3-5 seconds while idle, and reconnect if a send fails. This does not need continuous audio (item 3, step 1), so it adds no cost for silence.
 
-**TDD plan:** use a local fake Deepgram server. **Red:** an idle connection receives `KeepAlive`; a closed connection is reopened and the audio is not lost.
+**TDD (done):** `backend/tests/test_deepgram_connection.py`, against a local fake Deepgram server
+
+- **Red:** a long silence keeps the same connection; no `KeepAlive` while audio flows; a drop mid-sentence or just before the turn ends loses no audio; confirmed words are not sent twice; an outage does not end the call, and the user is told once; retries are spaced out.
+- **Green:** `DeepgramStreamingSTT` sends `KeepAlive` after 4 idle seconds. It keeps the audio of the current turn that has no final transcript yet (up to one minute) and sends it again after reconnecting. Connection errors no longer reach the call.
+- **UI:** a new `stt.status` event shows "We can't hear you right now. Type your answer while we try to reconnect."
+- **End to end:** the script that used to close the user's call now reconnects, and the call stays open.
+
+**Known limits:**
+
+- While Deepgram is unreachable, a connection attempt can hold up the call for up to 3 seconds. Attempts are at least 5 seconds apart, plus one at the end of a turn.
+- A wrong API key also shows the banner. The backend log has the error type.
+- There is no automated test for the banner itself.
 
 ## What is left
 
-1. **Item 6**, because it can end a live call.
-2. **Item 3**, the two steps above.
+**Item 3**, the two steps above.
 
 ## Before calling this verified
 
