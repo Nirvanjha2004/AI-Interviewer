@@ -8,7 +8,7 @@ Ordered by priority. For fixed items, "What the user sees" and "Why it happens" 
 |---|---|---|---|
 | 1 | Barge-in is missed while the browser is still playing | 2.72s of audio sent in 4ms; interrupting right after produced no `audio.clear` | Fixed |
 | 2 | Start of each utterance never reaches STT | Of the first 10 voiced chunks, STT received 1 | Fixed |
-| 3 | Any loud sound counts as speech | White noise triggered `SPEECH_START` | Partly fixed by item 4; quiet speakers can go unheard, see "What is left" |
+| 3 | Any loud sound counts as speech | White noise triggered `SPEECH_START` | Partly fixed: noise by item 4, missed speech by a new counting rule |
 | 4 | "yeah" / "hmm" stops the AI | A "yeah" utterance during a reply triggered `audio.clear` | Fixed (live STT only) |
 | 5 | TTFA leaves out the end-of-turn wait | TTFA reported 0.44ms, although 600ms of silence had to pass first | Fixed |
 | 6 | Live STT disconnects after about 10s without speech | With a fake Deepgram that closes when idle, the next speech closed the user's call too | Fixed |
@@ -81,7 +81,25 @@ Rules for voice tests: use a fake clock instead of real sleeps where possible, s
 
 **What item 4 already fixed:** with live STT, noise over the AI only pauses it for up to a second, because noise produces no words.
 
-**Still open:** noise can still keep a turn from ending, and a quiet speaker can still be missed.
+**Missed speech (fixed):** the VAD needed 200ms of loud sound in a row, and every dip between syllables restarted the count. Whole answers or their first seconds were lost, even at normal volume. Now it counts loud chunks in the last 300ms: 160ms is enough when the AI is quiet, 200ms while it talks. The last second before that is also sent to STT (400ms while the AI talks, because it may be the AI's own voice).
+
+36 synthetic clips (4 voices), while the AI is quiet:
+
+| Volume | Never heard, before | Never heard, now | Start lost, now |
+|---|---|---|---|
+| 100% | 2 | 0 | 0 |
+| 50% | 4 | 0 | 0 |
+| 35% | 10 | 1 | 2 |
+
+In the browser, "I would use a token bucket in Redis..." now arrives complete at 100% and 50% volume. At 35% it was still not heard.
+
+**Costs:** fast, heavy typing now starts a turn more often (simulated: about 20 times a minute instead of 2). It produces no words, so no answer is sent, but some Deepgram audio is billed. Very loud echo (60% of the AI's voice, no echo cancellation) cut the AI off 4 times instead of 2; at 30% still none.
+
+**Interrupting is still harder than answering:** while the AI talks the bar is higher, so 1 of 36 clips at normal volume and 6 at half volume never paused it.
+
+**TDD:** `test_vad.py`, `test_speech_preroll.py`.
+
+**Still open:** steady noise can keep a turn from ending, and very quiet speakers can be missed.
 
 **Fix (revised after reading [Bolna](https://github.com/bolna-ai/bolna)'s source, commit `5c6dfbc`):** Bolna's main pipeline has no local voice model. It streams the mic to STT continuously and lets words decide. Two steps, neither needing a new dependency:
 
@@ -279,7 +297,7 @@ Both misses had one cause: "I moved the" was heard as "I moved that." with a ful
 
 ## What is left
 
-1. **Item 3**, the two steps above. It is now more than a theory: in live tests two short clips of a quieter synthetic voice (loudest chunk 0.07, against 0.20 for the other voice) never counted as speech. Nothing was sent to Deepgram, so the whole answer was lost. The threshold is 0.02, but quiet moments between syllables restart the 200ms count.
+1. **One real call with a mic**, to see if echo and room noise are real problems (rest of item 3).
 2. **Item 9**.
 3. **Item 10**: one later live run had a result about 6 seconds late, so 6 seconds is not always enough.
 4. **Item 8**: check "gRPC" and "Nginx" with a real voice.
@@ -294,7 +312,7 @@ Chrome, the real frontend and backend, live Deepgram. The mic was fed synthetic 
 
 | Problem | Evidence |
 |---|---|
-| **The start of an answer can be lost at normal volume (item 3)** | "I would use a token bucket in Redis for each client, return..." became "Client return..." and "In Redis, for each client, return...". Speech was detected 1.5s after it began, and only about 0.3s is kept |
+| **The start of an answer can be lost at normal volume (item 3). Fixed after this run** | "I would use a token bucket in Redis for each client, return..." became "Client return..." and "In Redis, for each client, return...". Speech was detected 1.5s after it began, and only about 0.3s is kept |
 | Quiet speech is worse | The 9 clips at 35% volume: 5 never detected in an offline check |
 | Loud echo makes the AI interrupt itself | With 60% of the AI's voice fed back: cut off 2 times. With 10% and 30%: none. Chrome's echo cancellation was not part of this test |
 | "for" heard as "fur." | The unfinished-sentence check missed it, so one answer became two |

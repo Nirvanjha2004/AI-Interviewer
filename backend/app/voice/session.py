@@ -46,7 +46,10 @@ EventEmitter = Callable[[dict], Awaitable[None]]
 WrapUpHook = Callable[["FinalScorecard", List[str]], Awaitable[List[dict]]]
 
 
-# Audio kept from just before the voice got loud enough to count (quiet word onsets).
+# Audio kept from before speech was noticed. A quiet speaker can take up to a second.
+PREROLL_S = 1.0
+# While the AI talks, keep only this much from before the VAD's window: the rest may be
+# the AI's own voice from the speakers.
 PREROLL_ONSET_CHUNKS = 5
 # Speech over the last bit of a reply is an early answer ("Yes."), not a nod.
 EARLY_ANSWER_S = 1.0
@@ -100,9 +103,8 @@ class VoiceSession:
         self._cancelled_turn_ids: set[int] = set()
         # Mic audio heard while the VAD is still deciding. Sent to STT once speech is confirmed.
         # The chunk that confirms speech is sent directly, hence the -1.
-        self._preroll: Deque[bytes] = deque(
-            maxlen=vad.min_speech_chunks - 1 + PREROLL_ONSET_CHUNKS
-        )
+        self._preroll: Deque[bytes] = deque(maxlen=round(PREROLL_S * 1000 / vad.chunk_ms) - 1)
+        self._preroll_over_ai = vad.window_chunks - 1 + PREROLL_ONSET_CHUNKS
         self._stt_available: bool = True  # what the browser was last told
         # Voice was heard over the AI, but no words have proven a real interruption yet.
         self._undecided: bool = False
@@ -192,6 +194,8 @@ class VoiceSession:
         if not self.vad.is_speaking:
             if VADEventType.SPEECH_END not in events:
                 self._preroll.append(pcm_bytes)
+                while len(self._preroll) > self._preroll_over_ai and self.is_ai_speaking:
+                    self._preroll.popleft()
         else:
             partial = None
             for chunk in (*self._preroll, pcm_bytes):

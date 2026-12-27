@@ -5,6 +5,7 @@ from __future__ import annotations
 import numpy as np
 
 from app.voice.llm_base import MockStreamingLLM
+from app.voice.playback import ReplyPlayback
 from app.voice.session import VoiceSession
 from app.voice.stt_base import MockStreamingSTT
 from app.voice.tts_base import MockStreamingTTS
@@ -57,7 +58,18 @@ async def test_preroll_includes_the_quiet_word_onset_but_is_bounded():
     voiced = [tone(5000 + i) for i in range(10)]
     for chunk in [*quiet, *voiced]:
         await session.handle_audio_chunk(chunk)
-    assert stt.calls == ["start", *quiet[-5:], *voiced]  # 100ms before the voice + 200ms of it
+    assert stt.calls == ["start", *quiet[-42:], *voiced]  # one second up to the chunk that confirms
+
+
+async def test_preroll_is_short_while_the_ai_talks():
+    """It may hold the AI's own voice from the speakers."""
+    session, stt, _ = make_session()
+    session._reply = ReplyPlayback(turn_id=0)
+    session._reply.add_chunk(0, 60.0, now=session._clock())
+    chunks = [*(tone(i) for i in range(100)), *(tone(5000 + i) for i in range(10))]
+    for chunk in chunks:
+        await session.handle_audio_chunk(chunk)
+    assert stt.calls == ["start", *chunks[-20:]]
 
 
 async def test_preroll_is_not_replayed_in_the_next_turn():
@@ -88,6 +100,6 @@ async def test_muting_drops_the_preroll():
 
 async def test_preroll_sends_one_caption_not_a_burst():
     session, _, events = make_session()
-    for _ in range(10):
+    for _ in range(8):
         await session.handle_audio_chunk(tone(5000))
     assert len([e for e in events if e["type"] == "stt.partial"]) == 1

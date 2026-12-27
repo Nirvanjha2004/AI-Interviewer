@@ -101,7 +101,7 @@ There was a second mistake: we waited only 80ms for the answer, so sometimes eve
 - [x] Misheard technical words (item 8), except "gRPC" and "Nginx"
 - [x] Half an answer lost when Deepgram stalls (item 10)
 - [x] A pause to think ends the turn (item 11), if the text stops on a word like "for" or "and"
-- [ ] A quiet speaker may not be heard at all (item 3)
+- [x] Quiet or uneven speech was not noticed (item 3), except very quiet voices
 - [ ] Slow first audio (item 9)
 - [x] Deepgram idle disconnect (item 6)
 - [ ] Rest of the noise problem (item 3)
@@ -189,4 +189,8 @@ This is a different wait from the 6 seconds above. That one is for Deepgram to f
 
 A complete interview worked in Chrome with live Deepgram, synthetic speech and a mock LLM.
 
-**The most important bug left:** the start of an answer can disappear, even at normal volume. We call it speech only after 0.2 seconds of loud sound **in a row**. Real speech has small gaps between syllables, and each gap restarts the count. In one test it took 1.5 seconds, and we keep only the last 0.3, so "I would use a token bucket" was lost.
+**The most important bug it found (fixed):** the start of an answer could disappear, even at normal volume. We called it speech only after 0.2 seconds of loud sound **in a row**. Real speech has small gaps between syllables, and each gap restarts the count. In one test it took 1.5 seconds, and we keep only the last 0.3, so "I would use a token bucket" was lost.
+
+**Fix:** look at the last 0.3 seconds and ask "was about half of it loud?". Small gaps no longer matter. We also keep the last full second instead of 0.3, so nothing from the start is lost.
+
+**Price:** fast typing next to the mic can look like speech. It has no words, so no answer is sent.
