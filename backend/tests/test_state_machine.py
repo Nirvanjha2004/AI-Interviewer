@@ -99,7 +99,7 @@ def test_state_machine_caps_followups_and_advances_to_wrap_up():
     assert sm.stage == InterviewStage.WRAP_UP
 
 
-def test_state_machine_respects_async_scorer_probe_whisper_and_rambling_guard():
+def test_state_machine_respects_async_scorer_whisper_and_rambling_guard():
     sm = InterviewStateMachine(plan=_sample_plan(), max_followups_per_topic=2)
     sm.advance_after_candidate_turn("Hi I am Alex, excited to chat about backend engineering today.")
 
@@ -117,10 +117,8 @@ def test_state_machine_respects_async_scorer_probe_whisper_and_rambling_guard():
         )
     )
 
-    # Even a medium-length answer triggers FOLLOW_UP if the Scorer flagged needs_probe
-    decision = sm.advance_after_candidate_turn(
-        "We mostly worked on scaling our Postgres tables across a couple of services over the quarter."
-    )
+    # The grade is one answer old, so it shapes the follow-up but cannot cause one
+    decision = sm.advance_after_candidate_turn("We added a few indexes.")
     assert decision.stage == InterviewStage.FOLLOW_UP
     assert "EXPLAIN ANALYZE" in decision.coaching_hint
 

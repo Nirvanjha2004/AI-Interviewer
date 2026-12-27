@@ -19,8 +19,11 @@ def extract_document_text(file_bytes: bytes, filename: str = "document.txt") -> 
     suffix = Path(filename).suffix.lower()
 
     if suffix == ".pdf":
-        reader = PdfReader(io.BytesIO(file_bytes))
-        pages = [(page.extract_text() or "").strip() for page in reader.pages]
+        try:
+            reader = PdfReader(io.BytesIO(file_bytes))
+            pages = [(page.extract_text() or "").strip() for page in reader.pages]
+        except Exception as exc:  # noqa: BLE001 - pypdf raises many kinds of errors on bad files
+            raise ValueError(f"We could not read '{filename}'. Is it a valid, unlocked PDF?") from exc
         return normalize_text("\n\n".join(p for p in pages if p))
 
     # Plain text / Markdown

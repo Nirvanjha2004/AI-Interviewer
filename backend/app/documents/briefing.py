@@ -5,6 +5,7 @@ import uuid
 from typing import List
 
 from app.agents.schemas import CoreQuestion, InterviewPlan
+from app.agents.words import word_pattern
 from app.voice.key_terms import find_key_terms
 
 # Common engineering skills we can spot instantly without any external LLM call
@@ -36,8 +37,38 @@ KNOWN_SKILLS = [
 ]
 
 
+# Lines that introduce a document and say nothing themselves.
+_HEADINGS = re.compile(
+    r"^(resume|résumé|cv|curriculum vitae|profile|about( the job| the role| us)?|overview|"
+    r"job description|position summary|who we are)\s*:?$",
+    re.I,
+)
+_ROLE_WORDS = word_pattern(
+    r"engineer|developer|scientist|analyst|manager|architect|designer|intern|consultant|lead|sde|devops"
+)
+_MAX_TITLE_WORDS = 9
+
+# How each known skill may be written. React is also an everyday word, so it needs the capital.
+_SKILL_FORMS = {
+    "Microservices": r"microservices?",
+    "WebSockets": r"web ?sockets?",
+    "LLM": r"llms?",
+    "Postgres": r"postgres",
+}
+_SKILL_PATTERNS = {
+    skill: word_pattern(
+        _SKILL_FORMS.get(skill, re.escape(skill)), 0 if skill == "React" else re.IGNORECASE
+    )
+    for skill in KNOWN_SKILLS
+}
+
+
+def _content_lines(text: str) -> List[str]:
+    return [ln.strip() for ln in text.splitlines() if ln.strip() and not _HEADINGS.match(ln.strip())]
+
+
 def _extract_candidate_name(resume_text: str) -> str:
-    first_line = next((ln.strip() for ln in resume_text.splitlines() if ln.strip()), "")
+    first_line = next(iter(_content_lines(resume_text)), "")
     if not first_line:
         return "Candidate"
     # Handle "Alex Chen - Backend Engineer" or "Alex Chen | Senior Engineer"
@@ -48,11 +79,16 @@ def _extract_candidate_name(resume_text: str) -> str:
 
 
 def _extract_role_title(jd_text: str) -> str:
-    first_line = next((ln.strip() for ln in jd_text.splitlines() if ln.strip()), "")
-    if not first_line:
-        return "Software Engineer"
-    cleaned = re.sub(r"^(role|title|position)\s*:\s*", "", first_line, flags=re.I).strip()
-    return cleaned[:70] if cleaned else "Software Engineer"
+    """The first short line that names a role. A sentence about the company is not a title."""
+    lines = [
+        re.sub(r"^(job title|role|title|position)\s*:\s*", "", ln, flags=re.I).strip()
+        for ln in _content_lines(jd_text)
+    ]
+    short = [ln for ln in lines if ln and len(ln.split()) <= _MAX_TITLE_WORDS and not ln.endswith(".")]
+    title = next((ln for ln in short if _ROLE_WORDS.search(ln)), None)
+    if title is None:  # an unusual role name is fine, if it is the very first line
+        title = lines[0] if lines and short and lines[0] == short[0] else "Software Engineer"
+    return title[:70]
 
 
 def _extract_resume_highlights(resume_text: str) -> List[str]:
@@ -74,10 +110,9 @@ def _extract_resume_highlights(resume_text: str) -> List[str]:
 
 
 def _extract_skills(text: str) -> List[str]:
-    lower = text.lower()
     found: List[str] = []
     for skill in KNOWN_SKILLS:
-        if skill.lower() in lower:
+        if _SKILL_PATTERNS[skill].search(text):
             canonical = "PostgreSQL" if skill == "Postgres" else skill
             if canonical not in found:
                 found.append(canonical)

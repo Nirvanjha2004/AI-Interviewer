@@ -512,14 +512,16 @@ class VoiceSession:
             )
 
             # Fire Silent Scorer asynchronously — ZERO milliseconds added to voice TTFA!
-            self._spawn_bg_scorer(
-                turn_id=turn_id,
-                answered_stage=answered_stage,
-                answered_topic=answered_topic,
-                question_asked=self._last_question_asked,
-                candidate_answer=user_text,
-                emit_scorecard_after=decision.should_emit_scorecard,
-            )
+            # Asking to hear it again, or saying goodbye after the wrap-up, is not an answer.
+            if decision.reason not in ("repeat_requested", "interview_complete"):
+                self._spawn_bg_scorer(
+                    turn_id=turn_id,
+                    answered_stage=answered_stage,
+                    answered_topic=answered_topic,
+                    question_asked=self._last_question_asked,
+                    candidate_answer=user_text,
+                    emit_scorecard_after=decision.should_emit_scorecard,
+                )
 
         if hasattr(self.llm, "set_call_context"):
             async def _emit_telemetry(record) -> None:

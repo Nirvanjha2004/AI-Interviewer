@@ -44,6 +44,7 @@ class InterviewerAgent(StreamingLLM):
         self.gateway = gateway
 
         self._next_decision: Optional[StageDecision] = None
+        self._last_question: str = ""  # said again if the candidate asks
         self._session_id: str = "default"
         self._turn_id: int = 0
         self._on_call_logged: Optional[TelemetryHook] = None
@@ -63,9 +64,10 @@ class InterviewerAgent(StreamingLLM):
 
     def build_opening_greeting(self) -> str:
         name = self.plan.candidate_name or "there"
+        question = "To kick things off, could you give me a quick thirty-second summary of your recent engineering work?"
+        self._last_question = question
         return sanitize_for_speech(
-            f"Hi {name}, thanks for joining this mock interview for the {self.plan.role_title} role. "
-            f"To kick things off, could you give me a quick thirty-second summary of your recent engineering work?"
+            f"Hi {name}, thanks for joining this mock interview for the {self.plan.role_title} role. {question}"
         )
 
     def _build_system_prompt(self, decision: StageDecision) -> str:
@@ -138,10 +140,11 @@ class InterviewerAgent(StreamingLLM):
                 return sanitize_for_speech(f"{prefix}{lead}{q.question}")
 
         if decision.stage == InterviewStage.FOLLOW_UP:
-            if decision.coaching_hint:
-                hint = decision.coaching_hint.strip().rstrip(".")
+            # The scorer's note is private: it goes to a live LLM's prompt, never into speech.
+            if decision.followup_number > 1:
                 return sanitize_for_speech(
-                    f"{prefix}Let's dig a little deeper on {decision.topic}. {hint}?"
+                    f"{prefix}One more on {decision.topic}. "
+                    f"Can you walk me through one specific example, and what you would change now?"
                 )
             return sanitize_for_speech(
                 f"{prefix}Can you get a bit more concrete on {decision.topic}? "
@@ -157,6 +160,19 @@ class InterviewerAgent(StreamingLLM):
         return self.build_opening_greeting()
 
     async def stream_reply(self, history: List[Dict[str, str]]) -> AsyncIterator[str]:
+        decision = self._next_decision
+        if decision is not None and decision.reason == "repeat_requested" and self._last_question:
+            # Said from memory: exact, instant and free.
+            yield f"Sure. {self._last_question}"
+            return
+
+        said = ""
+        async for delta in self._generate_reply(history):
+            said += delta
+            self._last_question = said.strip()
+            yield delta
+
+    async def _generate_reply(self, history: List[Dict[str, str]]) -> AsyncIterator[str]:
         decision = self._next_decision or StageDecision(
             stage=InterviewStage.CORE_QUESTIONS,
             topic=self.plan.core_questions[0].topic if self.plan.core_questions else "System Design",
