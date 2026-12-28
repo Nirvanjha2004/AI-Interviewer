@@ -15,6 +15,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, field_validator
 
 from app.agents.interviewer import InterviewerAgent
+from app.auth.clerk import ClerkAuth, looks_like_jwt
 from app.auth.store import AuthError, AuthStore, User, normalize_email
 from app.agents.scorer import ScorerAgent
 from app.agents.state_machine import InterviewStateMachine
@@ -191,7 +192,7 @@ def build_gateway(cfg: Settings, pool: HttpClientPool, ledger: CostLedger) -> LL
     )
 
 
-def create_app(cfg: Settings = settings) -> FastAPI:
+def create_app(cfg: Settings = settings, clerk: Optional[ClerkAuth] = None) -> FastAPI:
     pool = HttpClientPool()
     ledger = CostLedger(db_path=cfg.ledger_db_path)
     gateway = build_gateway(cfg, pool=pool, ledger=ledger)
@@ -220,6 +221,8 @@ def create_app(cfg: Settings = settings) -> FastAPI:
     )
     allowed_origins = [cfg.frontend_origin, "http://127.0.0.1:3000"]
     login_limiter = LoginLimiter()
+    if clerk is None and cfg.clerk_secret_key:
+        clerk = ClerkAuth(cfg.clerk_secret_key, authorized_parties=allowed_origins)
     application.add_middleware(
         CORSMiddleware,
         allow_origins=allowed_origins,
@@ -239,8 +242,34 @@ def create_app(cfg: Settings = settings) -> FastAPI:
             return authorization[7:].strip()
         return ""
 
+    def _clerk_user(token: str) -> Optional[User]:
+        assert clerk is not None
+        clerk_id = clerk.verify(token)
+        if clerk_id is None:
+            return None
+        user = auth_store.user_for_clerk(clerk_id)
+        if user is not None:
+            return user
+        # First visit: ask Clerk for the email once, then remember the link.
+        info = clerk.user_info(clerk_id)
+        if info is None:
+            return None
+        try:
+            return auth_store.link_clerk_user(clerk_id, info.email, info.verified)
+        except AuthError as exc:
+            logging.getLogger(__name__).info("Clerk user %s not linked: %s", clerk_id, exc)
+            return None
+
+    # A plain `def`, so FastAPI runs it in a worker thread: the Clerk calls never block live audio.
     def optional_user(authorization: Optional[str] = Header(default=None)) -> Optional[User]:
-        return auth_store.user_for_token(_bearer(authorization))
+        token = _bearer(authorization)
+        if clerk is not None and looks_like_jwt(token):
+            return _clerk_user(token)
+        return auth_store.user_for_token(token)
+
+    def password_login_allowed() -> None:
+        if clerk is not None:
+            raise HTTPException(status_code=410, detail="Password login is turned off. Please use Log in.")
 
     def current_user(user: Optional[User] = Depends(optional_user)) -> User:
         if user is None:
@@ -250,7 +279,7 @@ def create_app(cfg: Settings = settings) -> FastAPI:
     def _session_response(user: User) -> dict:
         return {"token": auth_store.create_session(user.id), "user": user.model_dump()}
 
-    @application.post("/api/auth/signup")
+    @application.post("/api/auth/signup", dependencies=[Depends(password_login_allowed)])
     async def signup(body: Credentials) -> dict:
         try:
             user = await asyncio.to_thread(auth_store.create_user, body.email, body.password)
@@ -258,7 +287,7 @@ def create_app(cfg: Settings = settings) -> FastAPI:
             raise HTTPException(status_code=409 if exc.code == "taken" else 400, detail=str(exc)) from exc
         return _session_response(user)
 
-    @application.post("/api/auth/login")
+    @application.post("/api/auth/login", dependencies=[Depends(password_login_allowed)])
     async def login(body: Credentials) -> dict:
         account = normalize_email(body.email)
         if login_limiter.blocked(account):
@@ -285,6 +314,7 @@ def create_app(cfg: Settings = settings) -> FastAPI:
     async def health() -> dict:
         return {
             "status": "ok",
+            "auth": "clerk" if clerk is not None else "password",
             "sample_rate": cfg.sample_rate,
             "providers": {
                 "stt": cfg.stt_provider,

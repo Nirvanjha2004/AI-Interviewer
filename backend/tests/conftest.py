@@ -11,6 +11,8 @@ os.environ.setdefault("MEMORY_DB_PATH", ":memory:")
 os.environ.setdefault("AUTH_DB_PATH", ":memory:")
 os.environ.setdefault("HISTORY_DB_PATH", ":memory:")
 os.environ.setdefault("PLANS_DB_PATH", ":memory:")
+# A Clerk key in a local .env would turn password login off, which most tests use.
+os.environ.setdefault("CLERK_SECRET_KEY", "")
 # A local .env with live providers must not make the tests call (and pay for) them.
 os.environ.setdefault("STT_PROVIDER", "mock")
 os.environ.setdefault("TTS_PROVIDER", "mock")

@@ -39,7 +39,26 @@ export const tokenStore = {
   },
 };
 
-export function authHeaders(token: string | null | undefined): Record<string, string> {
+// ── Clerk ───────────────────────────────────────────────────────────────
+// Clerk tokens live for 60 seconds, so pages hold a stable stand-in ("clerk:<user id>")
+// and the real token is fetched for each request.
+
+const CLERK_PREFIX = "clerk:";
+let clerkTokenGetter: (() => Promise<string | null>) | null = null;
+
+export function clerkSessionToken(clerkUserId: string): string {
+  return `${CLERK_PREFIX}${clerkUserId}`;
+}
+
+export function setClerkTokenGetter(getter: (() => Promise<string | null>) | null): void {
+  clerkTokenGetter = getter;
+}
+
+export async function authHeaders(token: string | null | undefined): Promise<Record<string, string>> {
+  if (token?.startsWith(CLERK_PREFIX)) {
+    const fresh = clerkTokenGetter ? await clerkTokenGetter().catch(() => null) : null;
+    return fresh ? { Authorization: `Bearer ${fresh}` } : {};
+  }
   return token ? { Authorization: `Bearer ${token}` } : {};
 }
 
@@ -70,13 +89,13 @@ export function login(apiBaseUrl: string, email: string, password: string): Prom
 }
 
 export async function logout(apiBaseUrl: string, token: string): Promise<void> {
-  await fetch(`${apiBaseUrl}/api/auth/logout`, { method: "POST", headers: authHeaders(token) });
+  await fetch(`${apiBaseUrl}/api/auth/logout`, { method: "POST", headers: await authHeaders(token) });
 }
 
 /** The logged-in user, or null if the token is missing, expired or revoked. */
 export async function fetchMe(apiBaseUrl: string, token: string | null): Promise<AuthUser | null> {
   if (!token) return null;
-  const res = await fetch(`${apiBaseUrl}/api/auth/me`, { headers: authHeaders(token) });
+  const res = await fetch(`${apiBaseUrl}/api/auth/me`, { headers: await authHeaders(token) });
   if (!res.ok) return null;
   return (await res.json()) as AuthUser;
 }

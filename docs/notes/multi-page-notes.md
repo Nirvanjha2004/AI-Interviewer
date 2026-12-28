@@ -47,7 +47,7 @@ A prep sheet holds resume text, so:
 
 ## Still open
 
-1. **Clerk (Google login)** is the next step. It will replace the email + password login.
+1. ~~Clerk (Google login)~~: done, see [clerk notes](clerk-notes.md).
 2. **Coding playground** inside the interview room comes after that.
 3. Past interviews still open inside the dashboard, not on their own `/report/:id` page. Add one when a report needs to be shared by link.
 4. The interview socket does not check who owns a plan. Anyone with a logged-in user's plan id could run an interview that writes into that user's notebook. The id is random, so this is low risk, but Clerk is a good moment to close it.

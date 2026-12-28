@@ -14,6 +14,7 @@ Plain-English notes on how each phase works, what was broken and what is still o
 
 | After 5. Real LLM tuning | [live LLM](live-llm-notes.md) | `feat/live-llm-tuning` |
 | Separate pages | [multi-page](multi-page-notes.md) | `feat/multi-page` |
+| Google login (Clerk) | [clerk](clerk-notes.md) | `feat/multi-page` |
 
 Each branch builds on the one above it, so the last one holds everything.
 

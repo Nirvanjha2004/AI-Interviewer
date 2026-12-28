@@ -1,3 +1,4 @@
+import { UserButton } from "@clerk/react";
 import { useEffect, useState } from "react";
 import { Link, NavLink, Outlet, ScrollRestoration } from "react-router";
 import { useSession } from "../lib/session";
@@ -6,7 +7,7 @@ import { CallbackMark } from "./CallbackMark";
 
 /** Shared frame for every page: top bar, server-down banner, page, footer. */
 export function Layout() {
-  const { apiBaseUrl, user, openAuth, signOut } = useSession();
+  const { apiBaseUrl, provider, user, openAuth, signOut } = useSession();
   const [backendUp, setBackendUp] = useState(true);
 
   // Poll /health so a stopped backend shows a banner instead of silent failures.
@@ -36,7 +37,10 @@ export function Layout() {
           <NavLink to="/dashboard">Dashboard</NavLink>
         </div>
         <div className="nav-right">
-          {user ? (
+          {user && provider === "clerk" ? (
+            // Clerk's own menu: profile, connected Google account, sign out.
+            <UserButton />
+          ) : user ? (
             <span className="user-chip" title={user.email}>
               {user.email.split("@")[0]}
               <button type="button" className="link-btn" onClick={() => void signOut()}>

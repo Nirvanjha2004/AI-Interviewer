@@ -118,7 +118,7 @@ export function formatMemoryScore(score: number | null | undefined): string {
 }
 
 export async function fetchMemoryNotebook(apiBaseUrl: string, token: string): Promise<MemoryNotebook> {
-  const res = await fetch(`${apiBaseUrl}/api/memory`, { headers: authHeaders(token) });
+  const res = await fetch(`${apiBaseUrl}/api/memory`, { headers: await authHeaders(token) });
   if (!res.ok) throw new Error("Could not load your coaching notebook.");
   return (await res.json()) as MemoryNotebook;
 }
@@ -131,7 +131,7 @@ export async function editMemory(
 ): Promise<void> {
   const res = await fetch(`${apiBaseUrl}/api/memory/${encodeURIComponent(memoryId)}`, {
     method: "PATCH",
-    headers: { "Content-Type": "application/json", ...authHeaders(token) },
+    headers: { "Content-Type": "application/json", ...(await authHeaders(token)) },
     body: JSON.stringify(changes),
   });
   if (!res.ok) throw new Error("Could not edit that note.");
@@ -140,7 +140,7 @@ export async function editMemory(
 export async function deleteMemory(apiBaseUrl: string, memoryId: string, token: string): Promise<void> {
   const res = await fetch(`${apiBaseUrl}/api/memory/${encodeURIComponent(memoryId)}`, {
     method: "DELETE",
-    headers: authHeaders(token),
+    headers: await authHeaders(token),
   });
   if (!res.ok) throw new Error("Could not delete that note.");
 }
@@ -149,14 +149,14 @@ export async function exportMemoryNotebook(
   apiBaseUrl: string,
   token: string
 ): Promise<MemoryNotebook & { user: unknown }> {
-  const res = await fetch(`${apiBaseUrl}/api/memory/export`, { headers: authHeaders(token) });
+  const res = await fetch(`${apiBaseUrl}/api/memory/export`, { headers: await authHeaders(token) });
   if (!res.ok) throw new Error("Could not export your notebook.");
   return (await res.json()) as MemoryNotebook & { user: unknown };
 }
 
 /** Privacy: deletes every note and the audit trail. Returns how many notes were removed. */
 export async function deleteAllMemory(apiBaseUrl: string, token: string): Promise<number> {
-  const res = await fetch(`${apiBaseUrl}/api/memory`, { method: "DELETE", headers: authHeaders(token) });
+  const res = await fetch(`${apiBaseUrl}/api/memory`, { method: "DELETE", headers: await authHeaders(token) });
   if (!res.ok) throw new Error("Could not delete your notebook.");
   return ((await res.json()) as { deleted: number }).deleted;
 }
@@ -178,14 +178,14 @@ export interface InterviewRecord extends InterviewSummary {
 }
 
 export async function fetchInterviews(apiBaseUrl: string, token: string): Promise<InterviewSummary[]> {
-  const res = await fetch(`${apiBaseUrl}/api/interviews`, { headers: authHeaders(token) });
+  const res = await fetch(`${apiBaseUrl}/api/interviews`, { headers: await authHeaders(token) });
   if (!res.ok) throw new Error("Could not load your interviews.");
   return ((await res.json()) as { interviews: InterviewSummary[] }).interviews;
 }
 
 export async function fetchInterview(apiBaseUrl: string, sessionId: string, token: string): Promise<InterviewRecord> {
   const res = await fetch(`${apiBaseUrl}/api/interviews/${encodeURIComponent(sessionId)}`, {
-    headers: authHeaders(token),
+    headers: await authHeaders(token),
   });
   if (!res.ok) throw new Error("Could not open that interview.");
   return (await res.json()) as InterviewRecord;
@@ -194,7 +194,7 @@ export async function fetchInterview(apiBaseUrl: string, sessionId: string, toke
 export async function deleteInterview(apiBaseUrl: string, sessionId: string, token: string): Promise<void> {
   const res = await fetch(`${apiBaseUrl}/api/interviews/${encodeURIComponent(sessionId)}`, {
     method: "DELETE",
-    headers: authHeaders(token),
+    headers: await authHeaders(token),
   });
   if (!res.ok) throw new Error("Could not delete that interview.");
 }
@@ -275,7 +275,7 @@ export async function fetchInterviewPlan(
   token?: string | null
 ): Promise<InterviewPlan> {
   const res = await fetch(`${apiBaseUrl}/api/sessions/${encodeURIComponent(planId)}`, {
-    headers: authHeaders(token),
+    headers: await authHeaders(token),
   });
   if (!res.ok) {
     const body = await res.json().catch(() => null);
@@ -305,7 +305,7 @@ export async function prepareInterviewPlan(params: {
   const res = await fetch(`${params.apiBaseUrl}/api/sessions/prepare`, {
     method: "POST",
     body: form,
-    headers: authHeaders(params.token),
+    headers: await authHeaders(params.token),
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: "Failed to prepare interview." }));

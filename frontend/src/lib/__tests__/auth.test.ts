@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { authHeaders, fetchMe, login, logout, signup, tokenStore } from "../auth";
+import { authHeaders, clerkSessionToken, fetchMe, login, logout, setClerkTokenGetter, signup, tokenStore } from "../auth";
 
 const ok = (body: unknown) => new Response(JSON.stringify(body), { status: 200 });
 
@@ -7,9 +7,24 @@ describe("Callback accounts", () => {
   beforeEach(() => tokenStore.clear());
   afterEach(() => vi.restoreAllMocks());
 
-  it("builds a bearer header only when logged in", () => {
-    expect(authHeaders(null)).toEqual({});
-    expect(authHeaders("abc")).toEqual({ Authorization: "Bearer abc" });
+  it("builds a bearer header only when logged in", async () => {
+    expect(await authHeaders(null)).toEqual({});
+    expect(await authHeaders("abc")).toEqual({ Authorization: "Bearer abc" });
+  });
+
+  it("asks Clerk for a fresh token on every request", async () => {
+    let n = 0;
+    setClerkTokenGetter(async () => `jwt-${++n}`);
+    const session = clerkSessionToken("user_1");
+    expect(await authHeaders(session)).toEqual({ Authorization: "Bearer jwt-1" });
+    expect(await authHeaders(session)).toEqual({ Authorization: "Bearer jwt-2" });
+
+    // Signed out or Clerk failing: no header, so the request is a guest one.
+    setClerkTokenGetter(async () => null);
+    expect(await authHeaders(session)).toEqual({});
+    setClerkTokenGetter(() => Promise.reject(new Error("offline")));
+    expect(await authHeaders(session)).toEqual({});
+    setClerkTokenGetter(null);
   });
 
   it("remembers the token between page loads", () => {

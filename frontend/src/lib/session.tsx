@@ -2,10 +2,12 @@ import { createContext, ReactNode, useCallback, useContext, useEffect, useMemo, 
 import { AuthDialog } from "../components/AuthDialog";
 import { AuthUser, fetchMe, logout, tokenStore } from "./auth";
 
-type AuthMode = "login" | "signup";
+export type AuthMode = "login" | "signup";
 
 export interface SessionValue {
   apiBaseUrl: string;
+  /** Which login is on: Clerk (Google) when a Clerk key is set, else email + password. */
+  provider: "clerk" | "password";
   /** Only set while the token belongs to a known user. */
   token: string | null;
   user: AuthUser | null;
@@ -15,7 +17,7 @@ export interface SessionValue {
   signOut: () => Promise<void>;
 }
 
-const SessionContext = createContext<SessionValue | null>(null);
+export const SessionContext = createContext<SessionValue | null>(null);
 
 export function SessionProvider({ apiBaseUrl, children }: { apiBaseUrl: string; children: ReactNode }) {
   const [token, setToken] = useState<string | null>(() => tokenStore.get());
@@ -47,7 +49,7 @@ export function SessionProvider({ apiBaseUrl, children }: { apiBaseUrl: string; 
   }, [apiBaseUrl, token]);
 
   const value = useMemo<SessionValue>(
-    () => ({ apiBaseUrl, token: user ? token : null, user, ready, openAuth: setAuthOpen, signOut }),
+    () => ({ apiBaseUrl, provider: "password", token: user ? token : null, user, ready, openAuth: setAuthOpen, signOut }),
     [apiBaseUrl, token, user, ready, signOut]
   );
 
