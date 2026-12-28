@@ -76,4 +76,16 @@ interviewer style, thinking-pause slider, editable name, undo after delete, mic 
 1. Mouse drag was not tested by automation (keyboard drag was). Try it once by hand.
 2. Google login was not tested in the browser; signed-in pages were checked with email + password.
 3. `frontend/public/room/` photos are not used any more. Delete them if nobody needs them.
-4. The JS bundle is 602 kB; splitting pages into separate chunks would make the first load faster.
+4. ~~The JS bundle is 602 kB~~: done, see below.
+
+## Smaller first download
+
+The first page used to download one 603 kB JavaScript file (184 kB zipped). Now it is 369 kB (118 kB zipped).
+
+| Change | File | What it saves |
+|---|---|---|
+| Each page except the landing page and 404 is fetched only when it is opened | `src/routes.tsx` (`lazy`) | Prepare, Interview, Dashboard, Report, Settings, Sign in and dnd-kit leave the first download |
+| Clerk is fetched only when a Clerk key is set | `src/ClerkRoot.tsx`, `src/main.tsx` | 94 kB never downloads in email + password mode |
+| React and the router get their own file | `vite.config.ts` (`manualChunks`) | That file stays cached after a deploy that only changes our code |
+
+Checked with the production build in Chrome: the landing page loads without the Prepare file, and it arrives when you click Practice.
