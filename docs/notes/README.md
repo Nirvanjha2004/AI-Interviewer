@@ -13,6 +13,7 @@ Plain-English notes on how each phase works, what was broken and what is still o
 | 5. Eval harness | [phase-5](phase-5-eval-notes.md) | `feat/phase-5-eval-hardening` |
 
 | After 5. Real LLM tuning | [live LLM](live-llm-notes.md) | `feat/live-llm-tuning` |
+| Separate pages | [multi-page](multi-page-notes.md) | `feat/multi-page` |
 
 Each branch builds on the one above it, so the last one holds everything.
 

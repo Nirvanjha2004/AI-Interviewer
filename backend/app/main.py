@@ -16,7 +16,6 @@ from pydantic import BaseModel, Field, field_validator
 
 from app.agents.interviewer import InterviewerAgent
 from app.auth.store import AuthError, AuthStore, User, normalize_email
-from app.agents.schemas import InterviewPlan
 from app.agents.scorer import ScorerAgent
 from app.agents.state_machine import InterviewStateMachine
 from app.config import Settings, settings
@@ -30,6 +29,7 @@ from app.gateway.providers.openai_compat import OpenAICompatProvider
 from app.voice.key_terms import with_common_terms
 from app.gateway.router import LLMGateway
 from app.history.store import HistoryStore
+from app.plans.store import PlanStore
 from app.memory.reconciler import LLMMemoryJudge
 from app.memory.schemas import MemoryAuditEntry, MemoryOp
 from app.memory.service import MemoryService
@@ -197,6 +197,7 @@ def create_app(cfg: Settings = settings) -> FastAPI:
     gateway = build_gateway(cfg, pool=pool, ledger=ledger)
     memory_store = MemoryStore(db_path=cfg.memory_db_path)
     history_store = HistoryStore(db_path=cfg.history_db_path)
+    plan_store = PlanStore(db_path=cfg.plans_db_path)
     auth_store = AuthStore(db_path=cfg.auth_db_path, session_ttl_s=cfg.auth_session_ttl_days * 86400)
     memory = MemoryService(
         memory_store,
@@ -211,6 +212,7 @@ def create_app(cfg: Settings = settings) -> FastAPI:
         memory_store.close()
         auth_store.close()
         history_store.close()
+        plan_store.close()
 
     application = FastAPI(
         title="Voice Mock Interviewer — Phase 4 Long-Term Memory",
@@ -229,8 +231,6 @@ def create_app(cfg: Settings = settings) -> FastAPI:
     application.state.memory_store = memory_store
     application.state.auth_store = auth_store
     application.state.history_store = history_store
-
-    plan_store: Dict[str, InterviewPlan] = {}
 
     # ── Accounts ────────────────────────────────────────────────────────────
 
@@ -361,7 +361,16 @@ def create_app(cfg: Settings = settings) -> FastAPI:
         plan = plan.model_copy(update={"user_id": user.id if user else ""})
         # Phase 4: weave the returning candidate's weak areas into this plan
         plan = memory.personalize_plan(plan)
-        plan_store[plan.plan_id] = plan
+        plan_store.save(plan)
+        return plan.model_dump()
+
+    @application.get("/api/sessions/{plan_id}")
+    async def get_plan(plan_id: str, user: Optional[User] = Depends(optional_user)) -> dict:
+        """The interview page reloads its prep sheet by id (after a refresh or a restart)."""
+        plan = plan_store.get(plan_id)
+        # Someone else's plan gets the same 404 as a missing one, so its existence does not leak.
+        if plan is None or (plan.user_id and (user is None or user.id != plan.user_id)):
+            raise HTTPException(status_code=404, detail="This prep sheet has expired. Please make a new one.")
         return plan.model_dump()
 
     # ── Phase 4: Coaching Notebook (transparency & control) ─────────────────
@@ -478,7 +487,7 @@ def create_app(cfg: Settings = settings) -> FastAPI:
             end_of_turn_silence_ms=cfg.vad_end_of_turn_silence_ms,
         )
 
-        plan = plan_store.get(plan_id) if plan_id else None
+        plan = await asyncio.to_thread(plan_store.get, plan_id) if plan_id else None
         state_machine: Optional[InterviewStateMachine] = None
         scorer: Optional[ScorerAgent] = None
 

@@ -1,0 +1,37 @@
+/* ── Pages (multi-page layout) ──────────────────────────────────────
+   Loaded after index.css. */
+
+/* Short pages still push the footer down. */
+.site > main { min-height: calc(100vh - 220px); }
+.page { padding-top: 48px; }
+.page .display { margin-bottom: 20px; }
+.page-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin-bottom: 8px; }
+.page-chips { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 28px; }
+.page-actions { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 24px; }
+.page-note { margin: 0 0 18px; }
+.page-note a { color: var(--bronze); font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
+.page .status-banner { margin-bottom: 16px; }
+
+/* Links that look like buttons */
+a.btn-ink, a.btn-line { display: inline-flex; align-items: center; justify-content: center; border: 1px solid transparent; }
+a.btn-line { border-color: var(--line-2); }
+
+.nav-links a.active { color: var(--ink); font-weight: 600; }
+
+/* Home: how it works */
+.steps { list-style: none; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px; }
+.step h3 { font-family: var(--serif); font-weight: 400; font-size: 1.8rem; margin: 8px 0 6px; }
+.step p { color: var(--ink-2); line-height: 1.55; }
+
+.modal .page-actions { justify-content: flex-end; }
+
+/* Pages are real links now, so keep them reachable on small screens. */
+@media (max-width: 1020px) {
+  .nav-links { display: flex; gap: 16px; margin: 0 0 0 auto; }
+  .nav-right { margin-left: 0; }
+  .steps { grid-template-columns: 1fr; }
+}
+@media (max-width: 640px) {
+  .nav { gap: 12px; }
+  .nav-right .btn-ink.sm { display: none; }
+}

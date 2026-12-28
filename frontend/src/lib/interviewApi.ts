@@ -268,6 +268,24 @@ export function buildInterviewWsUrl(
   return `${baseWsUrl}${sep}plan_id=${encodeURIComponent(planId)}`;
 }
 
+/** Reload a prep sheet by id, e.g. when the interview page is refreshed. */
+export async function fetchInterviewPlan(
+  apiBaseUrl: string,
+  planId: string,
+  token?: string | null
+): Promise<InterviewPlan> {
+  const res = await fetch(`${apiBaseUrl}/api/sessions/${encodeURIComponent(planId)}`, {
+    headers: authHeaders(token),
+  });
+  if (!res.ok) {
+    const body = await res.json().catch(() => null);
+    throw new Error(
+      typeof body?.detail === "string" ? body.detail : "Could not load this prep sheet."
+    );
+  }
+  return (await res.json()) as InterviewPlan;
+}
+
 export async function prepareInterviewPlan(params: {
   apiBaseUrl: string;
   jdText: string;
