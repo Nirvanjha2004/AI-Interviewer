@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from dataclasses import replace
 from typing import AsyncIterator, Awaitable, Callable, Dict, List, Optional
 
 from app.gateway.cost_ledger import CostLedger, LLMCallRecord
@@ -29,12 +30,20 @@ class LLMGateway:
         ledger: Optional[CostLedger] = None,
         circuit_breaker: Optional[CircuitBreaker] = None,
         policy_override: Optional[RoleRetryPolicy] = None,
+        voice_first_token_timeout_s: Optional[float] = None,
     ) -> None:
+        self._voice_timeout_s = voice_first_token_timeout_s
         self.primary = primary
         self.fallback = fallback
         self.ledger = ledger or CostLedger(":memory:")
         self.circuit_breaker = circuit_breaker or CircuitBreaker()
         self._policy_override = policy_override
+
+    def policy(self, role: str) -> RoleRetryPolicy:
+        policy = self._policy_override or policy_for_role(role)
+        if role == "interviewer" and self._voice_timeout_s and not self._policy_override:
+            policy = replace(policy, first_token_timeout_s=self._voice_timeout_s)
+        return policy
 
     def health_snapshot(self) -> Dict[str, object]:
         return {
@@ -86,7 +95,7 @@ class LLMGateway:
         temperature: float = 0.5,
         on_call_logged: Optional[TelemetryHook] = None,
     ) -> AsyncIterator[str]:
-        policy = self._policy_override or policy_for_role(role)
+        policy = self.policy(role)
         tokens_in = estimate_tokens(" ".join(m.get("content", "") for m in messages))
 
         start_ts = time.perf_counter()

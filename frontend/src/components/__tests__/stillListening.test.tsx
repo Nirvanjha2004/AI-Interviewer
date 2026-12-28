@@ -11,7 +11,7 @@ const room = (stillListening: boolean) => (
     connState="connected" roleTitle={null} stage="intro" topic={null} questionIndex={0}
     totalQuestions={0} aiState="listening" stillListening={stillListening} micLevel={0} muted={false}
     aiCaption="" turns={[]} partialCaption="" startedAt={null} hasPlan={false} micError={null}
-    devText="" onDevText={noop} onSend={noop} onStart={noop} onEnd={noop} onToggleMute={noop}
+    devText="" onDevText={noop} onSend={noop} onStart={noop} onEnd={noop} onToggleMute={noop} onDone={noop}
   />
 );
 

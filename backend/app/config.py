@@ -19,6 +19,8 @@ class Settings(BaseSettings):
     llm_api_key: str = ""
     llm_base_url: str = "https://api.openai.com/v1"
     llm_model: str = "gpt-4o-mini"
+    # How long a live call waits for the first word before retrying, then using the fallback.
+    llm_voice_first_token_timeout_s: float = 2.5
 
     # Phase 3 Fallback LLM & Cost Ledger
     fallback_llm_provider: str = "mock"
@@ -48,8 +50,10 @@ class Settings(BaseSettings):
     vad_end_of_turn_silence_ms: int = 600
     # How long the AI stays paused while we wait for words that prove a real interruption
     interrupt_decision_ms: int = 1300
-    # Total silence that ends a turn when the text stops mid-sentence ("I used Redis for")
-    unfinished_wait_ms: int = 2000
+    # Total silence before the AI answers a spoken turn, so there is time to pause and think
+    turn_wait_ms: int = 4000
+    # The same, when the text stops mid-sentence ("I used Redis for")
+    unfinished_wait_ms: int = 5000
 
     # The "simulate an outage" switch always works with the mock model. With a real one it must
     # be turned on here, because anyone who can reach the server can use it.

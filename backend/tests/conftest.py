@@ -15,3 +15,6 @@ os.environ.setdefault("STT_PROVIDER", "mock")
 os.environ.setdefault("TTS_PROVIDER", "mock")
 os.environ.setdefault("LLM_PROVIDER", "mock")
 os.environ.setdefault("FALLBACK_LLM_PROVIDER", "mock")
+# Do not make every spoken test turn sit through the thinking pause.
+os.environ.setdefault("TURN_WAIT_MS", "0")
+os.environ.setdefault("UNFINISHED_WAIT_MS", "2000")

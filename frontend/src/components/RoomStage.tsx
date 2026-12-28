@@ -35,6 +35,7 @@ interface RoomStageProps {
   onStart: () => void;
   onEnd: () => void;
   onToggleMute: () => void;
+  onDone: () => void;
 }
 
 export const INTERVIEWER_PHOTO = "/room/interviewer.jpg";
@@ -154,12 +155,29 @@ export function RoomStage(props: RoomStageProps) {
     if (el) el.scrollTop = el.scrollHeight;
   }, [props.turns, props.partialCaption]);
 
+  // Words are on screen but not yet sent: the candidate can skip the thinking pause.
+  const canFinish = connected && Boolean(props.partialCaption);
+  const { onDone } = props;
+  useEffect(() => {
+    if (!canFinish) return;
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      const onControl = e.target instanceof Element && e.target.closest("input, textarea, select, button, a");
+      if (e.key !== "Enter" || e.repeat || onControl) return;
+      e.preventDefault();
+      onDone();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [canFinish, onDone]);
+
   const feedStatus = !connected
     ? connecting
       ? "Connecting…"
       : "Waiting to start"
     : props.stillListening
     ? "Still listening…"
+    : props.partialCaption
+    ? "Listening to you"
     : aiState === "speaking"
     ? "Interviewer speaking"
     : aiState === "listening"
@@ -312,10 +330,21 @@ export function RoomStage(props: RoomStageProps) {
             })}
             {props.partialCaption && (
               <div className="line you partial">
-                <p>{props.partialCaption}</p>
+                <p>
+                  {props.partialCaption}
+                  <span className="cursor" />
+                </p>
               </div>
             )}
           </div>
+
+          {canFinish && (
+            <div className="done-row">
+              <button type="button" className="done-btn" onClick={onDone}>
+                I'm done <kbd>Enter</kbd>
+              </button>
+            </div>
+          )}
 
           <form className="notes-input" onSubmit={props.onSend}>
             <input

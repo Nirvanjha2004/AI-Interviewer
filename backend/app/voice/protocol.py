@@ -17,6 +17,7 @@ class ClientControlMessage(BaseModel):
         "client.mute",
         "client.text_input",
         "client.playback_mark",
+        "client.finish_turn",
     ]
     muted: Optional[bool] = None
     text: Optional[str] = None
@@ -43,6 +44,13 @@ class VADStatusEvent(BaseModel):
 
     type: Literal["vad.status"] = "vad.status"
     speaking: bool
+
+
+class STTReopenedEvent(BaseModel):
+    """The candidate carried on: answer `turn_id` is open again, so drop its lines."""
+
+    type: Literal["stt.reopened"] = "stt.reopened"
+    turn_id: int
 
 
 class STTPartialEvent(BaseModel):
@@ -172,6 +180,7 @@ class MemoryUpdatedEvent(BaseModel):
 ServerEvent = Union[
     SessionReadyEvent,
     VADStatusEvent,
+    STTReopenedEvent,
     STTPartialEvent,
     STTFinalEvent,
     STTStatusEvent,

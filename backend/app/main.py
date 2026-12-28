@@ -27,6 +27,7 @@ from app.gateway.cost_ledger import CostLedger
 from app.gateway.providers.base import LLMProvider
 from app.gateway.providers.mock_llm import MockLLMProvider
 from app.gateway.providers.openai_compat import OpenAICompatProvider
+from app.voice.key_terms import with_common_terms
 from app.gateway.router import LLMGateway
 from app.history.store import HistoryStore
 from app.memory.reconciler import LLMMemoryJudge
@@ -121,7 +122,8 @@ def _extract_mock_reply(messages: List[Dict[str, str]]) -> str:
 def build_stt(cfg: Settings, key_terms: Sequence[str] = ()) -> StreamingSTT:
     if cfg.stt_provider == "deepgram" and cfg.deepgram_api_key:
         return DeepgramStreamingSTT(
-            api_key=cfg.deepgram_api_key, sample_rate=cfg.sample_rate, key_terms=key_terms
+            api_key=cfg.deepgram_api_key, sample_rate=cfg.sample_rate,
+            key_terms=with_common_terms(key_terms),
         )
     return MockStreamingSTT()
 
@@ -183,7 +185,10 @@ def build_gateway(cfg: Settings, pool: HttpClientPool, ledger: CostLedger) -> LL
             token_delay_s=0.008,
         )
 
-    return LLMGateway(primary=primary, fallback=fallback, ledger=ledger)
+    return LLMGateway(
+        primary=primary, fallback=fallback, ledger=ledger,
+        voice_first_token_timeout_s=cfg.llm_voice_first_token_timeout_s,
+    )
 
 
 def create_app(cfg: Settings = settings) -> FastAPI:
@@ -503,6 +508,7 @@ def create_app(cfg: Settings = settings) -> FastAPI:
             on_wrap_up=ingest_memory if plan is not None and plan.user_id else None,
             interrupt_decision_ms=cfg.interrupt_decision_ms,
             unfinished_wait_ms=cfg.unfinished_wait_ms,
+            turn_wait_ms=cfg.turn_wait_ms,
         )
 
         await emit(
@@ -533,6 +539,8 @@ def create_app(cfg: Settings = settings) -> FastAPI:
                         session.set_muted(bool(msg.muted))
                     elif msg.type == "client.playback_mark" and msg.turn_id is not None and msg.seq is not None:
                         session.handle_playback_mark(msg.turn_id, msg.seq)
+                    elif msg.type == "client.finish_turn":
+                        await session.finish_turn()
                     elif msg.type == "client.text_input" and msg.text:
                         await session.handle_text_input(msg.text)
                     elif msg.type == "client.stop_session":

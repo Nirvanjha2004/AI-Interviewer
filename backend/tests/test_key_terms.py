@@ -97,4 +97,4 @@ def test_the_interview_call_passes_the_plan_terms_to_deepgram(monkeypatch):
 
 def test_build_stt_hands_terms_to_deepgram():
     cfg = Settings(_env_file=None, stt_provider="deepgram", deepgram_api_key="x")
-    assert query(main.build_stt(cfg, key_terms=["Redis"]))["keyterm"] == ["Redis"]
+    assert query(main.build_stt(cfg, key_terms=["Kafka"]))["keyterm"][:2] == ["Kafka", "singly linked list"]
