@@ -92,6 +92,15 @@ With the 4 second wait, the AI usually starts speaking about 6 seconds after the
 When Gemini or the connection is slow it can be 8 to 10 seconds. A question to the interviewer is answered in about 1.5 seconds.
 Text-to-speech takes about 1.1 seconds of each turn.
 
+## Separate pages (frontend)
+
+| Problem seen | What we changed | Commit |
+|---|---|---|
+| Everything was on one page, with no room for interview tools | Home, Prepare, Interview, Dashboard and 404 pages | `f34a5b9` |
+| A refresh or a server restart lost the prep sheet | Saved in SQLite, reloaded with `GET /api/sessions/{plan_id}` | `f34a5b9` |
+| Leaving mid-call hung up without asking | A "Leave the interview?" box | `f34a5b9` |
+| Only email + password login | Google login through Clerk; old accounts linked by verified email | `317f683` |
+
 ## Still open
 
 1. The scorer counts keywords, so a list of technical words scores well. It needs a real model as judge.

@@ -94,7 +94,7 @@ describe("interview history API", () => {
   });
 });
 
-import { formatWhen } from "../../components/InterviewHistory";
+import { formatWhen } from "../format";
 
 describe("history timestamps", () => {
   const now = Date.UTC(2026, 11, 24, 12, 0, 0);

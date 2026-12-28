@@ -1,9 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { ringTone } from "../../components/ScoreRing";
-import { formatElapsed } from "../../components/RoomStage";
-import { verdictDetail, verdictOf } from "../../components/LiveScoreDrawer";
+import { formatElapsed, scoreTone, verdictDetail, verdictOf, verdictTone } from "../format";
 
-describe("Phase 6 UI helpers", () => {
+describe("UI helpers", () => {
   it("formats the REC timer as mm:ss", () => {
     expect(formatElapsed(0)).toBe("00:00");
     expect(formatElapsed(75.9)).toBe("01:15");
@@ -19,19 +17,17 @@ describe("Phase 6 UI helpers", () => {
     expect(verdictDetail("Incomplete")).toBe("");
   });
 
-  it("colours the score ring by how good the score is", () => {
-    expect(ringTone(0.94)).toBe("high");
-    expect(ringTone(0.6)).toBe("mid");
-    expect(ringTone(0.3)).toBe("low");
+  it("colours verdicts: hire is good, incomplete a warning, the rest bad", () => {
+    expect(verdictTone("Strong Hire — great")).toBe("good");
+    expect(verdictTone("Lean Hire — ok")).toBe("good");
+    expect(verdictTone("No Hire — gaps")).toBe("bad");
+    expect(verdictTone("Incomplete — too short")).toBe("warn");
+    expect(verdictTone("Needs More Practice — depth")).toBe("bad");
   });
-});
 
-import { clampSplit, SPLIT_MAX, SPLIT_MIN } from "../../components/RoomStage";
-
-describe("compare slider", () => {
-  it("keeps the divider inside the usable range", () => {
-    expect(clampSplit(50)).toBe(50);
-    expect(clampSplit(0)).toBe(SPLIT_MIN);
-    expect(clampSplit(140)).toBe(SPLIT_MAX);
+  it("colours rubric scores", () => {
+    expect(scoreTone(4.5)).toBe("good");
+    expect(scoreTone(3)).toBe("warn");
+    expect(scoreTone(2)).toBe("bad");
   });
 });

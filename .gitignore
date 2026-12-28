@@ -37,3 +37,7 @@ data/
 backend/data/
 *.db
 *.db-journal
+
+# Launch video tooling
+video/scripts/silence.wav
+video/out/

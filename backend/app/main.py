@@ -15,8 +15,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, field_validator
 
 from app.agents.interviewer import InterviewerAgent
+from app.auth.clerk import ClerkAuth, looks_like_jwt
 from app.auth.store import AuthError, AuthStore, User, normalize_email
-from app.agents.schemas import InterviewPlan
 from app.agents.scorer import ScorerAgent
 from app.agents.state_machine import InterviewStateMachine
 from app.config import Settings, settings
@@ -30,8 +30,9 @@ from app.gateway.providers.openai_compat import OpenAICompatProvider
 from app.voice.key_terms import with_common_terms
 from app.gateway.router import LLMGateway
 from app.history.store import HistoryStore
+from app.plans.store import PlanStore
 from app.memory.reconciler import LLMMemoryJudge
-from app.memory.schemas import MemoryAuditEntry, MemoryOp
+from app.memory.schemas import MemoryAuditEntry, MemoryOp, MemoryStatus
 from app.memory.service import MemoryService
 from app.memory.store import MemoryStore
 from app.voice.llm_base import MockStreamingLLM, OpenAICompatStreamingLLM, StreamingLLM
@@ -96,6 +97,8 @@ class MemoryEditRequest(BaseModel):
     topic: Optional[str] = Field(default=None, max_length=80)
     summary: Optional[str] = Field(default=None, max_length=500)
     latest_score: Optional[float] = Field(default=None, ge=0, le=5)
+    # Dragging a note to "Mastered" (resolved) or back onto the list (active).
+    status: Optional[MemoryStatus] = None
 
     @field_validator("topic", "summary")
     @classmethod
@@ -104,6 +107,19 @@ class MemoryEditRequest(BaseModel):
         if cleaned == "":
             raise ValueError("must not be empty")
         return cleaned
+
+
+class PlanQuestionsRequest(BaseModel):
+    """The prep sheet's core questions, as indexes into its current list: new order, some left out."""
+
+    question_order: List[int] = Field(min_length=1, max_length=20)
+
+    @field_validator("question_order")
+    @classmethod
+    def _unique(cls, value: List[int]) -> List[int]:
+        if len(set(value)) != len(value):
+            raise ValueError("each question may appear only once")
+        return value
 
 
 class Credentials(BaseModel):
@@ -191,12 +207,13 @@ def build_gateway(cfg: Settings, pool: HttpClientPool, ledger: CostLedger) -> LL
     )
 
 
-def create_app(cfg: Settings = settings) -> FastAPI:
+def create_app(cfg: Settings = settings, clerk: Optional[ClerkAuth] = None) -> FastAPI:
     pool = HttpClientPool()
     ledger = CostLedger(db_path=cfg.ledger_db_path)
     gateway = build_gateway(cfg, pool=pool, ledger=ledger)
     memory_store = MemoryStore(db_path=cfg.memory_db_path)
     history_store = HistoryStore(db_path=cfg.history_db_path)
+    plan_store = PlanStore(db_path=cfg.plans_db_path)
     auth_store = AuthStore(db_path=cfg.auth_db_path, session_ttl_s=cfg.auth_session_ttl_days * 86400)
     memory = MemoryService(
         memory_store,
@@ -211,6 +228,7 @@ def create_app(cfg: Settings = settings) -> FastAPI:
         memory_store.close()
         auth_store.close()
         history_store.close()
+        plan_store.close()
 
     application = FastAPI(
         title="Voice Mock Interviewer — Phase 4 Long-Term Memory",
@@ -218,6 +236,8 @@ def create_app(cfg: Settings = settings) -> FastAPI:
     )
     allowed_origins = [cfg.frontend_origin, "http://127.0.0.1:3000"]
     login_limiter = LoginLimiter()
+    if clerk is None and cfg.clerk_secret_key:
+        clerk = ClerkAuth(cfg.clerk_secret_key, authorized_parties=allowed_origins)
     application.add_middleware(
         CORSMiddleware,
         allow_origins=allowed_origins,
@@ -230,8 +250,6 @@ def create_app(cfg: Settings = settings) -> FastAPI:
     application.state.auth_store = auth_store
     application.state.history_store = history_store
 
-    plan_store: Dict[str, InterviewPlan] = {}
-
     # ── Accounts ────────────────────────────────────────────────────────────
 
     def _bearer(authorization: Optional[str]) -> str:
@@ -239,8 +257,34 @@ def create_app(cfg: Settings = settings) -> FastAPI:
             return authorization[7:].strip()
         return ""
 
+    def _clerk_user(token: str) -> Optional[User]:
+        assert clerk is not None
+        clerk_id = clerk.verify(token)
+        if clerk_id is None:
+            return None
+        user = auth_store.user_for_clerk(clerk_id)
+        if user is not None:
+            return user
+        # First visit: ask Clerk for the email once, then remember the link.
+        info = clerk.user_info(clerk_id)
+        if info is None:
+            return None
+        try:
+            return auth_store.link_clerk_user(clerk_id, info.email, info.verified)
+        except AuthError as exc:
+            logging.getLogger(__name__).info("Clerk user %s not linked: %s", clerk_id, exc)
+            return None
+
+    # A plain `def`, so FastAPI runs it in a worker thread: the Clerk calls never block live audio.
     def optional_user(authorization: Optional[str] = Header(default=None)) -> Optional[User]:
-        return auth_store.user_for_token(_bearer(authorization))
+        token = _bearer(authorization)
+        if clerk is not None and looks_like_jwt(token):
+            return _clerk_user(token)
+        return auth_store.user_for_token(token)
+
+    def password_login_allowed() -> None:
+        if clerk is not None:
+            raise HTTPException(status_code=410, detail="Password login is turned off. Please use Log in.")
 
     def current_user(user: Optional[User] = Depends(optional_user)) -> User:
         if user is None:
@@ -250,7 +294,7 @@ def create_app(cfg: Settings = settings) -> FastAPI:
     def _session_response(user: User) -> dict:
         return {"token": auth_store.create_session(user.id), "user": user.model_dump()}
 
-    @application.post("/api/auth/signup")
+    @application.post("/api/auth/signup", dependencies=[Depends(password_login_allowed)])
     async def signup(body: Credentials) -> dict:
         try:
             user = await asyncio.to_thread(auth_store.create_user, body.email, body.password)
@@ -258,7 +302,7 @@ def create_app(cfg: Settings = settings) -> FastAPI:
             raise HTTPException(status_code=409 if exc.code == "taken" else 400, detail=str(exc)) from exc
         return _session_response(user)
 
-    @application.post("/api/auth/login")
+    @application.post("/api/auth/login", dependencies=[Depends(password_login_allowed)])
     async def login(body: Credentials) -> dict:
         account = normalize_email(body.email)
         if login_limiter.blocked(account):
@@ -285,6 +329,7 @@ def create_app(cfg: Settings = settings) -> FastAPI:
     async def health() -> dict:
         return {
             "status": "ok",
+            "auth": "clerk" if clerk is not None else "password",
             "sample_rate": cfg.sample_rate,
             "providers": {
                 "stt": cfg.stt_provider,
@@ -361,7 +406,31 @@ def create_app(cfg: Settings = settings) -> FastAPI:
         plan = plan.model_copy(update={"user_id": user.id if user else ""})
         # Phase 4: weave the returning candidate's weak areas into this plan
         plan = memory.personalize_plan(plan)
-        plan_store[plan.plan_id] = plan
+        plan_store.save(plan)
+        return plan.model_dump()
+
+    def _visible_plan(plan_id: str, user: Optional[User]):
+        plan = plan_store.get(plan_id)
+        # Someone else's plan gets the same 404 as a missing one, so its existence does not leak.
+        if plan is None or (plan.user_id and (user is None or user.id != plan.user_id)):
+            raise HTTPException(status_code=404, detail="This prep sheet has expired. Please make a new one.")
+        return plan
+
+    @application.get("/api/sessions/{plan_id}")
+    async def get_plan(plan_id: str, user: Optional[User] = Depends(optional_user)) -> dict:
+        """The interview page reloads its prep sheet by id (after a refresh or a restart)."""
+        return _visible_plan(plan_id, user).model_dump()
+
+    @application.patch("/api/sessions/{plan_id}/questions")
+    async def reorder_plan_questions(
+        plan_id: str, body: PlanQuestionsRequest, user: Optional[User] = Depends(optional_user)
+    ) -> dict:
+        """The candidate drags the core questions into the order they want, or removes some."""
+        plan = _visible_plan(plan_id, user)
+        if any(i < 0 or i >= len(plan.core_questions) for i in body.question_order):
+            raise HTTPException(status_code=400, detail="That question is not on this prep sheet.")
+        plan = plan.model_copy(update={"core_questions": [plan.core_questions[i] for i in body.question_order]})
+        plan_store.save(plan)
         return plan.model_dump()
 
     # ── Phase 4: Coaching Notebook (transparency & control) ─────────────────
@@ -429,14 +498,22 @@ def create_app(cfg: Settings = settings) -> FastAPI:
         user_id = user.id
         item = _owned_memory(memory_id, user_id)
         updated = memory_store.update(
-            memory_id, topic=body.topic, summary=body.summary, latest_score=body.latest_score
+            memory_id, topic=body.topic, summary=body.summary, latest_score=body.latest_score,
+            status=body.status,
         )
+        moved = body.status is not None and body.status != item.status
+        if moved and body.status == MemoryStatus.RESOLVED:
+            message = f'You marked "{item.topic}" as mastered.'
+        elif moved:
+            message = f'You put "{item.topic}" back on your list.'
+        else:
+            message = f'You edited "{item.topic}".'
         memory_store.log_audit(
             MemoryAuditEntry(
                 user_id=user_id, session_id="manual", op=MemoryOp.UPDATE, memory_id=memory_id,
                 topic=updated.topic if updated else item.topic, reason="Edited manually by user.",
                 before_score=item.latest_score, after_score=updated.latest_score if updated else None,
-                message=f'You edited "{item.topic}".',
+                message=message,
             )
         )
         return updated.model_dump(mode="json") if updated else {}
@@ -478,7 +555,7 @@ def create_app(cfg: Settings = settings) -> FastAPI:
             end_of_turn_silence_ms=cfg.vad_end_of_turn_silence_ms,
         )
 
-        plan = plan_store.get(plan_id) if plan_id else None
+        plan = await asyncio.to_thread(plan_store.get, plan_id) if plan_id else None
         state_machine: Optional[InterviewStateMachine] = None
         scorer: Optional[ScorerAgent] = None
 

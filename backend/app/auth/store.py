@@ -84,6 +84,11 @@ class AuthStore:
             );
             """
         )
+        # Clerk login: the Clerk user id of a linked account (added after the first release).
+        columns = {row["name"] for row in self._conn.execute("PRAGMA table_info(users)")}
+        if "clerk_id" not in columns:
+            self._conn.execute("ALTER TABLE users ADD COLUMN clerk_id TEXT")
+        self._conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_clerk ON users(clerk_id)")
         self._conn.commit()
 
     def close(self) -> None:
@@ -146,3 +151,43 @@ class AuthStore:
         with self._lock:
             self._conn.execute("DELETE FROM sessions WHERE token_hash = ?", (_token_hash(token),))
             self._conn.commit()
+
+    # ── Clerk ────────────────────────────────────────────────────────────
+
+    @staticmethod
+    def _user(row: sqlite3.Row) -> User:
+        return User(id=row["id"], email=row["email"], created_at=row["created_at"])
+
+    def user_for_clerk(self, clerk_id: str) -> Optional[User]:
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM users WHERE clerk_id = ?", (clerk_id,)).fetchone()
+        return self._user(row) if row else None
+
+    def link_clerk_user(self, clerk_id: str, email: str, email_verified: bool) -> User:
+        """The Callback user for a Clerk user, made on first sign-in.
+
+        An existing account with the same email is linked, so its history and notebook carry
+        over. That needs an email Clerk has verified, or anyone could take over an account.
+        """
+        email = normalize_email(email)
+        with self._lock:
+            known = self.user_for_clerk(clerk_id)
+            if known is not None:
+                return known
+            if not email_verified or not EMAIL_RE.match(email):
+                raise AuthError("Please verify your email address first.", code="unverified")
+            row = self._conn.execute("SELECT * FROM users WHERE email = ?", (email,)).fetchone()
+            if row is not None:
+                if row["clerk_id"] is not None:
+                    raise AuthError("This email belongs to another account.", code="taken")
+                self._conn.execute("UPDATE users SET clerk_id = ? WHERE id = ?", (clerk_id, row["id"]))
+                self._conn.commit()
+                return self._user(row)
+            user = User(id=f"usr_{uuid.uuid4().hex[:12]}", email=email, created_at=time.time())
+            # No password: this account signs in through Clerk only.
+            self._conn.execute(
+                "INSERT INTO users (id, email, password_hash, created_at, clerk_id) VALUES (?, ?, '', ?, ?)",
+                (user.id, user.email, user.created_at, clerk_id),
+            )
+            self._conn.commit()
+            return user

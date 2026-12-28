@@ -85,10 +85,11 @@ def test_role_title_skips_headings_and_sentences(jd, title):
 def test_a_scanned_resume_gets_a_helpful_message():
     from fastapi.testclient import TestClient
 
-    from app.main import app
+    from app.main import create_app
     from tests.test_documents import _make_blank_pdf_bytes
 
-    with TestClient(app) as client:
+    # Its own app: leaving `with` closes the app's databases, which other tests share.
+    with TestClient(create_app()) as client:
         res = client.post(
             "/api/sessions/prepare",
             data={"jd_text": "Backend Engineer"},

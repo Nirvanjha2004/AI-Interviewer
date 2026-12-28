@@ -7,7 +7,9 @@ COPY . .
 # The browser talks to the backend directly, so these must be URLs the *browser* can reach
 ARG VITE_API_URL=http://localhost:8000
 ARG VITE_WS_URL=ws://localhost:8000/ws/interview
-ENV VITE_API_URL=$VITE_API_URL VITE_WS_URL=$VITE_WS_URL
+# Clerk (Google login). Empty keeps the built-in email + password login.
+ARG VITE_CLERK_PUBLISHABLE_KEY=
+ENV VITE_API_URL=$VITE_API_URL VITE_WS_URL=$VITE_WS_URL VITE_CLERK_PUBLISHABLE_KEY=$VITE_CLERK_PUBLISHABLE_KEY
 RUN npm run build
 
 FROM nginx:1.27-alpine

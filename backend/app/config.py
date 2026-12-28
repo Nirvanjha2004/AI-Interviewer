@@ -38,7 +38,10 @@ class Settings(BaseSettings):
     # Accounts (users + login sessions)
     auth_db_path: str = "data/auth.db"
     history_db_path: str = "data/history.db"
+    plans_db_path: str = "data/plans.db"
     auth_session_ttl_days: float = 30
+    # Clerk login (Google). Set it and password login turns off; leave it empty to keep passwords.
+    clerk_secret_key: str = ""
 
     # Audio & VAD settings (16kHz mono 16-bit PCM in 20ms slices)
     sample_rate: int = 16000
