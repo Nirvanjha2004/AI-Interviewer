@@ -99,6 +99,7 @@ Text-to-speech takes about 1.1 seconds of each turn.
 | Everything was on one page, with no room for interview tools | Home, Prepare, Interview, Dashboard and 404 pages | `f34a5b9` |
 | A refresh or a server restart lost the prep sheet | Saved in SQLite, reloaded with `GET /api/sessions/{plan_id}` | `f34a5b9` |
 | Leaving mid-call hung up without asking | A "Leave the interview?" box | `f34a5b9` |
+| Only email + password login | Google login through Clerk; old accounts linked by verified email | `317f683` |
 
 ## Still open
 
