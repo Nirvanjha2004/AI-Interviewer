@@ -137,6 +137,22 @@ export async function editMemory(
   if (!res.ok) throw new Error("Could not edit that note.");
 }
 
+/** Drag to "Mastered" (resolved) or back onto the list (active). */
+export async function setMemoryStatus(
+  apiBaseUrl: string,
+  memoryId: string,
+  status: MemoryItem["status"],
+  token: string
+): Promise<MemoryItem> {
+  const res = await fetch(`${apiBaseUrl}/api/memory/${encodeURIComponent(memoryId)}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json", ...(await authHeaders(token)) },
+    body: JSON.stringify({ status }),
+  });
+  if (!res.ok) throw new Error("Could not move that note.");
+  return (await res.json()) as MemoryItem;
+}
+
 export async function deleteMemory(apiBaseUrl: string, memoryId: string, token: string): Promise<void> {
   const res = await fetch(`${apiBaseUrl}/api/memory/${encodeURIComponent(memoryId)}`, {
     method: "DELETE",
@@ -248,10 +264,10 @@ export async function toggleGatewayChaos(
 }
 
 export const INTERVIEW_STAGES: { key: InterviewStageKey; label: string }[] = [
-  { key: "intro", label: "1. Intro" },
-  { key: "core_questions", label: "2. Core Questions" },
-  { key: "follow_up", label: "3. Follow-Up" },
-  { key: "wrap_up", label: "4. Wrap-Up" },
+  { key: "intro", label: "Intro" },
+  { key: "core_questions", label: "Core questions" },
+  { key: "follow_up", label: "Follow-up" },
+  { key: "wrap_up", label: "Wrap-up" },
 ];
 
 export function stageIndexOf(stage: InterviewStageKey): number {
@@ -282,6 +298,25 @@ export async function fetchInterviewPlan(
     throw new Error(
       typeof body?.detail === "string" ? body.detail : "Could not load this prep sheet."
     );
+  }
+  return (await res.json()) as InterviewPlan;
+}
+
+/** Save a new order for the core questions: indexes into the plan's current list, some may be left out. */
+export async function reorderPlanQuestions(
+  apiBaseUrl: string,
+  planId: string,
+  questionOrder: number[],
+  token?: string | null
+): Promise<InterviewPlan> {
+  const res = await fetch(`${apiBaseUrl}/api/sessions/${encodeURIComponent(planId)}/questions`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json", ...(await authHeaders(token)) },
+    body: JSON.stringify({ question_order: questionOrder }),
+  });
+  if (!res.ok) {
+    const body = await res.json().catch(() => null);
+    throw new Error(typeof body?.detail === "string" ? body.detail : "Could not save the question order.");
   }
   return (await res.json()) as InterviewPlan;
 }

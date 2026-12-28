@@ -12,6 +12,7 @@ const clerk = vi.hoisted(() => ({
   openSignIn: () => undefined,
   openSignUp: () => undefined,
   signOut: async () => undefined,
+  openUserProfile: () => undefined,
 }));
 
 vi.mock("@clerk/react", () => ({
@@ -66,7 +67,7 @@ describe("Clerk login", () => {
   it("a signed-in user sees the dashboard, and requests carry Clerk's token", async () => {
     const f = renderAt("/dashboard");
     expect(await screen.findByLabelText("My interviews")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Account" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Account menu" })).toBeTruthy();
 
     await waitFor(() => {
       const call = f.mock.calls.find(([u]) => String(u).endsWith("/api/interviews"));
@@ -74,14 +75,21 @@ describe("Clerk login", () => {
     });
   });
 
-  it("a guest's Log in button opens Clerk's sign-in", async () => {
+  it("a guest's Sign in button opens Clerk's sign-in", async () => {
     clerk.signedIn = false;
     const open = vi.spyOn(clerk, "openSignIn");
     renderAt("/dashboard");
-    // One in the nav, one on the dashboard: both open Clerk.
-    const buttons = await screen.findAllByRole("button", { name: "Log in" });
-    expect(buttons).toHaveLength(2);
-    buttons.forEach((b) => fireEvent.click(b));
-    expect(open).toHaveBeenCalledTimes(2);
+    fireEvent.click(await screen.findByRole("button", { name: "Sign in" }));
+    expect(open).toHaveBeenCalledTimes(1);
+    // The app bar links to the sign-in page instead.
+    expect(screen.getByRole("link", { name: "Sign in" }).getAttribute("href")).toBe("/sign-in");
+  });
+
+  it("the sign-in page continues with Google through Clerk", async () => {
+    clerk.signedIn = false;
+    const open = vi.spyOn(clerk, "openSignIn");
+    renderAt("/sign-in");
+    fireEvent.click(await screen.findByRole("button", { name: /Continue with Google/ }));
+    expect(open).toHaveBeenCalled();
   });
 });

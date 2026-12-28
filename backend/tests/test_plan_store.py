@@ -79,6 +79,39 @@ def test_only_the_owner_can_reload_their_plan(client):
     assert client.get(f"/api/sessions/{made['plan_id']}").status_code == 404
 
 
+def test_questions_can_be_reordered_and_removed(client):
+    made = client.post("/api/sessions/prepare", data=SAMPLE).json()
+    topics = [q["topic"] for q in made["core_questions"]]
+    assert len(topics) >= 2
+    order = list(range(len(topics)))[::-1][:-1]  # reversed, last one dropped
+
+    res = client.patch(f"/api/sessions/{made['plan_id']}/questions", json={"question_order": order})
+    assert res.status_code == 200
+    assert [q["topic"] for q in res.json()["core_questions"]] == [topics[i] for i in order]
+    # Saved: the interview page (and the socket) see the new order.
+    again = client.get(f"/api/sessions/{made['plan_id']}").json()
+    assert [q["topic"] for q in again["core_questions"]] == [topics[i] for i in order]
+
+
+def test_question_order_is_checked(client):
+    made = client.post("/api/sessions/prepare", data=SAMPLE).json()
+    url = f"/api/sessions/{made['plan_id']}/questions"
+    assert client.patch(url, json={"question_order": []}).status_code == 422
+    assert client.patch(url, json={"question_order": [0, 0]}).status_code == 422
+    assert client.patch(url, json={"question_order": [99]}).status_code == 400
+    assert client.patch("/api/sessions/nope/questions", json={"question_order": [0]}).status_code == 404
+
+
+def test_only_the_owner_can_reorder_questions(client):
+    owner = signup(client, "owner@example.com")
+    other = signup(client, "other@example.com")
+    made = client.post("/api/sessions/prepare", data=SAMPLE, headers=owner).json()
+    url = f"/api/sessions/{made['plan_id']}/questions"
+    assert client.patch(url, json={"question_order": [0]}, headers=other).status_code == 404
+    assert client.patch(url, json={"question_order": [0]}).status_code == 404
+    assert client.patch(url, json={"question_order": [0]}, headers=owner).status_code == 200
+
+
 def test_the_interview_socket_finds_a_plan_from_the_store(client):
     made = client.post("/api/sessions/prepare", data=SAMPLE).json()
     with client.websocket_connect(f"/ws/interview?plan_id={made['plan_id']}") as ws:

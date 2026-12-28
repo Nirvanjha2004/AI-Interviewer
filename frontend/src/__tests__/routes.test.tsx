@@ -53,7 +53,7 @@ describe("pages", () => {
   it("home links to the prepare page", async () => {
     stubFetch(() => undefined);
     renderAt("/");
-    expect(await screen.findByRole("heading", { name: /Rehearse now/ })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: /Rehearse out loud/ })).toBeTruthy();
     expect(screen.getByRole("link", { name: "Start a mock interview" }).getAttribute("href")).toBe("/prepare");
   });
 
@@ -89,11 +89,41 @@ describe("pages", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: "Try a sample" }));
     fireEvent.click(screen.getByRole("button", { name: "Generate prep sheet" }));
-    fireEvent.click(await screen.findByRole("link", { name: "Enter the interview room" }));
+    fireEvent.click(await screen.findByRole("button", { name: /Start interview/ }));
 
     expect(await screen.findByRole("heading", { name: "Senior Backend Engineer" })).toBeTruthy();
     expect(router.state.location.pathname).toBe("/interview/p1");
-    expect(f.mock.calls.some(([u]) => String(u).endsWith("/api/sessions/p1"))).toBe(false);
+    // Order unchanged: no reorder call, and the room doesn't fetch the plan again.
+    expect(f.mock.calls.some(([u]) => String(u).includes("/api/sessions/p1"))).toBe(false);
+  });
+
+  it("a reordered prep sheet is saved before the interview starts", async () => {
+    const TWO = { ...PLAN, core_questions: [PLAN.core_questions[0], { topic: "Kafka", question: "How did you stream?", rubric_bullets: [] }] };
+    const f = stubFetch((url, init) => {
+      if (url.endsWith("/api/sessions/prepare") && init?.method === "POST") return json(TWO);
+      if (url.endsWith("/api/sessions/p1/questions") && init?.method === "PATCH") {
+        return json({ ...TWO, core_questions: [TWO.core_questions[1], TWO.core_questions[0]] });
+      }
+      return undefined;
+    });
+    const router = renderAt("/prepare");
+
+    fireEvent.click(await screen.findByRole("button", { name: "Try a sample" }));
+    fireEvent.click(screen.getByRole("button", { name: "Generate prep sheet" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Move up: Kafka" }));
+    fireEvent.click(screen.getByRole("button", { name: /Start interview/ }));
+
+    expect(await screen.findByRole("heading", { name: "Senior Backend Engineer" })).toBeTruthy();
+    expect(router.state.location.pathname).toBe("/interview/p1");
+    const patch = f.mock.calls.find(([u]) => String(u).endsWith("/api/sessions/p1/questions"));
+    expect(JSON.parse(String(patch?.[1]?.body))).toEqual({ question_order: [1, 0] });
+  });
+
+  it("sign-in page offers a guest path", async () => {
+    stubFetch(() => undefined);
+    renderAt("/sign-in");
+    expect(await screen.findByRole("heading", { name: "Sign in to keep your progress." })).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Practise as a guest" }).getAttribute("href")).toBe("/prepare");
   });
 
   it("freeform call needs no prep sheet", async () => {

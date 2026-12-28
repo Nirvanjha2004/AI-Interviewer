@@ -4,6 +4,24 @@ export interface AuthUser {
   id: string;
   email: string;
   created_at: number;
+  /** Full name, when the login provider knows it (Clerk / Google). */
+  name?: string;
+}
+
+/** What to call the person: their name, else the part of the email before the @. */
+export function displayName(user: AuthUser): string {
+  return user.name?.trim() || user.email.split("@")[0] || "there";
+}
+
+/** For a greeting: "Alex" from "Alex Chen" or from "alex.chen@…". */
+export function firstName(user: AuthUser): string {
+  const first = displayName(user).split(/[\s._-]+/).filter(Boolean)[0] ?? "there";
+  return first.charAt(0).toUpperCase() + first.slice(1);
+}
+
+export function initialsOf(user: AuthUser): string {
+  const parts = displayName(user).split(/[\s._-]+/).filter(Boolean);
+  return ((parts[0]?.[0] ?? "") + (parts[1]?.[0] ?? "")).toUpperCase() || "?";
 }
 
 export interface AuthSession {

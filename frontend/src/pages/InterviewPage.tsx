@@ -1,11 +1,14 @@
 import { FormEvent, useEffect, useState } from "react";
 import { Link, useBlocker, useLocation, useParams } from "react-router";
-import { GatewayTelemetryBar } from "../components/GatewayTelemetryBar";
-import { CoachPanel, ReportCard } from "../components/LiveScoreDrawer";
+import { AlertTriangle, ChevronLeft } from "lucide-react";
+import { Debrief } from "../components/Debrief";
 import { RoomStage } from "../components/RoomStage";
-import { StageProgressBar } from "../components/StageProgressBar";
+import { AppShell } from "../components/Layout";
+import { ConfirmDialog, Drawer } from "../components/ui/Modal";
+import { useToast } from "../components/ui/Toast";
 import { WS_BASE_URL } from "../lib/config";
-import { fetchInterviewPlan, InterviewPlan } from "../lib/interviewApi";
+import { formatDate } from "../lib/format";
+import { fetchInterviewPlan, INTERVIEW_STAGES, InterviewPlan, stageIndexOf, toggleGatewayChaos, TurnEvaluation } from "../lib/interviewApi";
 import { useSession } from "../lib/session";
 import { describeResponseTime } from "../lib/status";
 import { useInterviewCall } from "../lib/useInterviewCall";
@@ -51,31 +54,86 @@ export function InterviewPage() {
 
   if (load.status === "loading") {
     return (
-      <section className="section page">
-        <p className="muted-note" role="status">Loading your prep sheet…</p>
-      </section>
+      <div className="room-page">
+        <div className="room-loading" role="status">
+          <span className="spinner-lg spin" aria-hidden="true" />
+          Loading your prep sheet…
+        </div>
+      </div>
     );
   }
   if (load.status === "error") {
     return (
-      <section className="section page">
-        <p className="kicker left">02 · Perform</p>
-        <h1 className="display">This room is closed.</h1>
-        <p className="muted-note" role="alert">{load.message}</p>
-        <div className="page-actions">
-          <Link className="btn-ink" to="/prepare">Make a new prep sheet</Link>
+      <AppShell>
+        <div className="empty-page rise">
+          <p className="kicker sig">02 · Perform</p>
+          <h1 className="display-1">This room is closed.</h1>
+          <p role="alert" className="empty-page-text">{load.message}</p>
+          <Link className="btn b-ink" to="/prepare">Make a new prep sheet</Link>
         </div>
-      </section>
+      </AppShell>
     );
   }
   // key: a different plan gets a fresh call, never the old one's transcript.
   return <InterviewRoom key={load.plan?.plan_id ?? "freeform"} plan={load.plan} />;
 }
 
+function Scores({ ev }: { ev: TurnEvaluation }) {
+  return (
+    <div className="coach-card rise">
+      <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 12, gap: 10 }}>
+        <strong style={{ fontSize: 14 }}>{ev.topic}</strong><span className="mono hint" style={{ fontSize: 12 }}>turn {ev.turn_id}</span>
+      </div>
+      <div className="coach-scores">
+        {([["Depth", ev.technical_depth], ["Clarity", ev.clarity], ["Role fit", ev.role_alignment]] as const).map(([k, v]) => (
+          <div key={k}><div className="mono" style={{ fontSize: 20, fontWeight: 500 }}>{v}</div><div className="hint" style={{ fontSize: 12 }}>{k}</div></div>
+        ))}
+      </div>
+      {ev.prompt_injection_detected && <span className="badge bad" style={{ marginBottom: 10 }}>Injection blocked</span>}
+      <div className="coach-whisper"><span className="mono" style={{ fontSize: 11, color: "var(--signal)" }}>WHISPER · </span>{ev.whisper_to_interviewer}</div>
+    </div>
+  );
+}
+
+function OutageToggle() {
+  const { apiBaseUrl } = useSession();
+  const toast = useToast();
+  const [on, setOn] = useState(false);
+  const [busy, setBusy] = useState(false);
+  return (
+    <div className="outage">
+      <div style={{ flex: 1 }}>
+        <div id="outage-label" style={{ fontWeight: 600, fontSize: 14 }}>Simulate a primary model outage</div>
+        <div className="hint" style={{ marginTop: 4 }}>Watch the backup provider pick up the next turn. Only works when the server allows it.</div>
+      </div>
+      <button
+        type="button"
+        role="switch"
+        className="switch"
+        aria-checked={on}
+        aria-labelledby="outage-label"
+        disabled={busy}
+        onClick={async () => {
+          setBusy(true);
+          try {
+            setOn(await toggleGatewayChaos(apiBaseUrl, !on));
+          } catch {
+            toast("The server didn't allow an outage simulation.", { tone: "bad" });
+          } finally {
+            setBusy(false);
+          }
+        }}
+      />
+    </div>
+  );
+}
+
 function InterviewRoom({ plan }: { plan: InterviewPlan | null }) {
-  const { apiBaseUrl, user } = useSession();
+  const { user } = useSession();
   const call = useInterviewCall(WS_BASE_URL, plan);
   const [devText, setDevText] = useState("");
+  const [confirmEnd, setConfirmEnd] = useState(false);
+  const [coachOpen, setCoachOpen] = useState(false);
   const live = call.connState === "connected" || call.connState === "connecting";
 
   // Leaving mid-call would hang up: ask first, inside the app and when closing the tab.
@@ -95,50 +153,63 @@ function InterviewRoom({ plan }: { plan: InterviewPlan | null }) {
   const responseTime = describeResponseTime(call.metrics);
   const lastAi = [...call.turns].reverse().find((t) => t.role === "ai");
   const totalQuestions = call.stageInfo.totalQuestions || plan?.core_questions.length || 0;
-  const hasDebrief = Boolean(call.scorecard) || call.evaluations.length > 0;
+  const stageIx = stageIndexOf(call.stageInfo.stage);
+  const started = call.turns.length > 0 || live;
+  const graded = call.evaluations.length;
 
   return (
-    <>
-      <section className="section page">
-        <div className="page-head">
-          <div>
-            <p className="kicker left">02 · Perform</p>
-            <h1 className="display">{plan ? plan.role_title : "Freeform practice"}</h1>
-          </div>
-          <div className="page-chips">
-            <span className={`conn ${call.connected ? "on" : ""}`} title="Connection">
-              <span className="dot" />
-              {call.connected ? "Live" : call.connState === "connecting" ? "Connecting" : "Offline"}
-            </span>
-            <span className="conn" title={responseTime.title}>{responseTime.label}</span>
-            {call.bargeInCount > 0 && <span className="conn warn">Interrupts {call.bargeInCount}</span>}
+    <div className="room-page">
+      <header className="room-head">
+        <Link to={user ? "/dashboard" : "/"} aria-label={user ? "Back to dashboard" : "Back to home"} className="icon-btn on-room">
+          <ChevronLeft size={18} aria-hidden="true" />
+        </Link>
+        <div style={{ minWidth: 0 }}>
+          <h1 className="room-title">{plan ? plan.role_title : "Freeform practice"}</h1>
+          <div className="room-sub">
+            {plan ? `Grounded in ${plan.candidate_name ? `${plan.candidate_name}'s` : "your"} resume · ${plan.core_questions.length} core questions` : "General questions · no prep sheet"}
           </div>
         </div>
+        <div style={{ flex: 1 }} />
+        <span className={`conn ${call.connected ? "on" : ""}`}>
+          <span className={`dot ${call.connected ? "tally" : ""}`} />
+          {call.connected ? "Live" : call.connState === "connecting" ? "Connecting" : call.connState === "lost" ? "Dropped" : "Not connected"}
+        </span>
+        <span className="conn tip hide-sm" tabIndex={0}>{responseTime.label}<span className="tip-b">{responseTime.title}</span></span>
+        {call.bargeInCount > 0 && <span className="conn warn">Interrupts {call.bargeInCount}</span>}
+        <button type="button" className="btn b-room btn-sm" onClick={() => setCoachOpen(true)} aria-haspopup="dialog">
+          Live coach{graded > 0 && <span className="count">{graded}</span>}
+        </button>
+      </header>
 
-        {call.connected && call.sttDown && (
-          <div className="status-banner" role="alert">
-            We can't hear you right now. Type your answer while we try to reconnect.
-          </div>
-        )}
-        {call.connState === "lost" && (
-          <div className="status-banner" role="alert">
-            The call dropped. Reconnect to start a fresh call with the same prep sheet.
-            <button
-              type="button"
-              className="link-btn"
-              onClick={() => {
-                call.end();
-                void call.start();
-              }}
-            >
-              Reconnect
-            </button>
-            <button type="button" className="link-btn" onClick={call.end}>
-              Dismiss
-            </button>
-          </div>
-        )}
+      <div role="list" aria-label="Interview stages" className="stage-rail">
+        {INTERVIEW_STAGES.map((s, k) => {
+          const reached = started && k <= stageIx;
+          const now = call.connected && k === stageIx;
+          return (
+            <div role="listitem" key={s.key} aria-current={now ? "step" : undefined}>
+              <div className="stage-track"><i style={{ width: reached ? "100%" : 0, background: now ? "var(--signal-bright)" : "var(--good-bright)" }} /></div>
+              <div className={`stage-label ${now ? "now" : ""}`}>{s.label}</div>
+            </div>
+          );
+        })}
+      </div>
 
+      {call.connected && call.sttDown && (
+        <div className="room-banner rise-fast" role="alert">
+          <AlertTriangle size={16} aria-hidden="true" />
+          <span>We can't hear you right now. Type your answer while we try to reconnect.</span>
+        </div>
+      )}
+      {call.connState === "lost" && (
+        <div className="room-banner rise-fast" role="alert">
+          <AlertTriangle size={16} aria-hidden="true" />
+          <span>The call dropped. Reconnect to start a fresh call with the same prep sheet.</span>
+          <button type="button" className="btn b-room btn-sm" onClick={() => { call.end(); void call.start(); }}>Reconnect</button>
+          <button type="button" className="btn b-room-ghost btn-sm" onClick={call.end}>Dismiss</button>
+        </div>
+      )}
+
+      <div className="room-body">
         <RoomStage
           connState={call.connState}
           roleTitle={plan ? plan.role_title : null}
@@ -160,80 +231,80 @@ function InterviewRoom({ plan }: { plan: InterviewPlan | null }) {
           onDevText={setDevText}
           onSend={send}
           onStart={() => void call.start()}
-          onEnd={call.end}
+          onEnd={() => setConfirmEnd(true)}
           onToggleMute={call.toggleMute}
           onDone={call.finishTurn}
+          hasDebrief={Boolean(call.scorecard)}
         />
         {!plan && (
-          <p className="muted-note page-note">
-            No prep sheet, so the questions are general. <Link to="/prepare">Add your resume</Link> for questions
-            about your own work.
+          <p className="room-note">
+            No prep sheet, so the questions are general. <Link to="/prepare">Add your resume</Link> for questions about your own work.
           </p>
         )}
-      </section>
+      </div>
 
-      {hasDebrief && (
-        <section className="section band" aria-label="Debrief">
-          <div className="band-inner">
-            <p className="kicker left">03 · Review</p>
-            <h2 className="display">Know exactly what to fix.</h2>
-            {call.scorecard && (
-              <p className="muted-note page-note" role="status">
-                {user ? (
-                  call.saved ? (
-                    <>Saved. See it any time on your <Link to="/dashboard">dashboard</Link>.</>
-                  ) : (
-                    "Saving to your dashboard…"
-                  )
-                ) : (
-                  "Guest interviews are not saved. Log in before your next one to keep your scores."
-                )}
-              </p>
-            )}
-            <div className="review-grid">
-              <div className="review-main">
-                {call.scorecard && <ReportCard scorecard={call.scorecard} />}
-                <CoachPanel evaluations={call.evaluations} />
-              </div>
-              <div className="review-side">
-                <StageProgressBar
-                  stage={call.stageInfo.stage}
-                  topic={call.stageInfo.topic}
-                  questionIndex={call.stageInfo.questionIndex}
-                  totalQuestions={totalQuestions}
-                />
-                <GatewayTelemetryBar apiBaseUrl={apiBaseUrl} calls={call.llmCalls} />
-              </div>
-            </div>
+      {call.scorecard && (
+        <section id="debrief" className="debrief-band" aria-label="Debrief">
+          <div className="container" style={{ paddingTop: 64, paddingBottom: 96 }}>
+            <p className="kicker sig" style={{ marginBottom: 14 }}>03 · Review</p>
+            <p className="hint" role="status" style={{ marginBottom: 28, fontSize: 14 }}>
+              {user ? (call.saved ? <>Saved. See it any time on your <Link to="/dashboard">dashboard</Link>.</> : "Saving to your dashboard…") : "Guest interviews are not saved. Sign in before your next one to keep your scores."}
+            </p>
+            <Debrief
+              scorecard={call.scorecard}
+              meta={`${formatDate(Date.now() / 1000).toUpperCase()} · ${call.scorecard.turns_evaluated} ANSWERS`}
+              calls={call.llmCalls}
+              actions={
+                <>
+                  <Link className="btn b-ink" to="/prepare">Drill the weak spots</Link>
+                  {user && <Link className="btn b-line" to="/dashboard">Open notebook</Link>}
+                </>
+              }
+            />
           </div>
         </section>
       )}
 
-      {blocker.state === "blocked" && (
-        <div className="modal-backdrop">
-          <div className="modal" role="alertdialog" aria-modal="true" aria-labelledby="leave-title">
-            <h2 id="leave-title">Leave the interview?</h2>
-            <p className="muted-note">
-              Leaving ends the call. {user ? "Answers graded so far are saved as a partial interview." : "Guest answers are not saved."}
-            </p>
-            <div className="page-actions">
-              <button type="button" className="btn-line" onClick={() => blocker.reset()}>
-                Stay
-              </button>
-              <button
-                type="button"
-                className="btn-danger"
-                onClick={() => {
-                  call.end();
-                  blocker.proceed();
-                }}
-              >
-                End call and leave
-              </button>
-            </div>
-          </div>
-        </div>
+      {coachOpen && (
+        <Drawer title="Live coach" subtitle="Only you see this. The interviewer gets the whispers." onClose={() => setCoachOpen(false)}>
+          {graded === 0 ? (
+            <div className="empty-dashed" style={{ padding: "32px 20px", fontSize: 14 }}>Scores appear after your first answer.</div>
+          ) : (
+            [...call.evaluations].reverse().map((ev, i) => <Scores key={`${ev.turn_id}-${i}`} ev={ev} />)
+          )}
+          <OutageToggle />
+        </Drawer>
       )}
-    </>
+
+      {confirmEnd && (
+        <ConfirmDialog
+          title="End the interview now?"
+          body={graded ? `You've answered ${graded} graded question${graded > 1 ? "s" : ""}. ${user ? "They're saved as a partial interview." : "Guest answers are not saved."}` : "Nothing has been graded yet, so there won't be a score for this call."}
+          confirmLabel="End call"
+          cancelLabel="Keep going"
+          onCancel={() => setConfirmEnd(false)}
+          onConfirm={() => {
+            setConfirmEnd(false);
+            call.end();
+          }}
+        />
+      )}
+
+      {blocker.state === "blocked" && (
+        <ConfirmDialog
+          title="Leave the interview?"
+          body={`Leaving ends the call. ${
+            !user ? "Guest answers are not saved." : call.saved ? "Your interview and debrief are already saved." : "Answers graded so far are saved as a partial interview."
+          }`}
+          confirmLabel="End call and leave"
+          cancelLabel="Stay"
+          onCancel={() => blocker.reset()}
+          onConfirm={() => {
+            call.end();
+            blocker.proceed();
+          }}
+        />
+      )}
+    </div>
   );
 }

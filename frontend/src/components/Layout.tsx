@@ -1,13 +1,14 @@
-import { UserButton } from "@clerk/react";
-import { useEffect, useState } from "react";
-import { Link, NavLink, Outlet, ScrollRestoration } from "react-router";
+import { ReactNode, useEffect, useState } from "react";
+import { Outlet, ScrollRestoration, useLocation } from "react-router";
 import { useSession } from "../lib/session";
 import { checkBackend } from "../lib/status";
-import { CallbackMark } from "./CallbackMark";
+import { AppBar } from "./AppBar";
+import { ToastProvider } from "./ui/Toast";
 
-/** Shared frame for every page: top bar, server-down banner, page, footer. */
+/** Root frame for every page: server-down banner, toasts, a soft page transition. */
 export function Layout() {
-  const { apiBaseUrl, provider, user, openAuth, signOut } = useSession();
+  const { apiBaseUrl } = useSession();
+  const { pathname } = useLocation();
   const [backendUp, setBackendUp] = useState(true);
 
   // Poll /health so a stopped backend shows a banner instead of silent failures.
@@ -26,59 +27,30 @@ export function Layout() {
   }, [apiBaseUrl, backendUp]);
 
   return (
-    <div className="site">
-      <nav className="nav" aria-label="Main">
-        <Link className="logo" to="/">
-          <CallbackMark size={34} />
-          Callback
-        </Link>
-        <div className="nav-links">
-          <NavLink to="/prepare">Practice</NavLink>
-          <NavLink to="/dashboard">Dashboard</NavLink>
-        </div>
-        <div className="nav-right">
-          {user && provider === "clerk" ? (
-            // Clerk's own menu: profile, connected Google account, sign out.
-            <UserButton />
-          ) : user ? (
-            <span className="user-chip" title={user.email}>
-              {user.email.split("@")[0]}
-              <button type="button" className="link-btn" onClick={() => void signOut()}>
-                Log out
-              </button>
-            </span>
-          ) : (
-            <button type="button" className="btn-line sm" onClick={() => openAuth("login")}>
-              Log in
-            </button>
-          )}
-          <Link className="btn-ink sm" to="/prepare">
-            Start practice
-          </Link>
-        </div>
-      </nav>
-
+    <ToastProvider>
       {!backendUp && (
-        <div className="status-banner" role="alert">
-          Can't reach the Callback server at {apiBaseUrl}. Is the backend running?
-          <button type="button" className="link-btn" onClick={() => void checkBackend(apiBaseUrl).then(setBackendUp)}>
+        <div className="banner" role="alert">
+          <span>Can't reach the Callback server at {apiBaseUrl}. Is the backend running?</span>
+          <button type="button" className="btn b-line btn-sm" onClick={() => void checkBackend(apiBaseUrl).then(setBackendUp)}>
             Try again
           </button>
         </div>
       )}
-
-      <main>
+      <div key={pathname} className="page-enter">
         <Outlet />
-      </main>
+      </div>
+      {/* A fresh page load has key "default" on every page: key by path then, so pages don't share a scroll spot. */}
+      <ScrollRestoration getKey={(loc) => (loc.key === "default" ? loc.pathname : loc.key)} />
+    </ToastProvider>
+  );
+}
 
-      <footer className="footer">
-        <span className="logo">
-          <CallbackMark size={24} />
-          Callback
-        </span>
-        <span>Practice locally. Your notebook stays yours.</span>
-      </footer>
-      <ScrollRestoration />
+/** App pages: the app bar above a centred column. */
+export function AppShell({ children }: { children: ReactNode }) {
+  return (
+    <div className="app">
+      <AppBar />
+      <main className="container app-main">{children}</main>
     </div>
   );
 }

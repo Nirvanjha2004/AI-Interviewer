@@ -32,7 +32,7 @@ from app.gateway.router import LLMGateway
 from app.history.store import HistoryStore
 from app.plans.store import PlanStore
 from app.memory.reconciler import LLMMemoryJudge
-from app.memory.schemas import MemoryAuditEntry, MemoryOp
+from app.memory.schemas import MemoryAuditEntry, MemoryOp, MemoryStatus
 from app.memory.service import MemoryService
 from app.memory.store import MemoryStore
 from app.voice.llm_base import MockStreamingLLM, OpenAICompatStreamingLLM, StreamingLLM
@@ -97,6 +97,8 @@ class MemoryEditRequest(BaseModel):
     topic: Optional[str] = Field(default=None, max_length=80)
     summary: Optional[str] = Field(default=None, max_length=500)
     latest_score: Optional[float] = Field(default=None, ge=0, le=5)
+    # Dragging a note to "Mastered" (resolved) or back onto the list (active).
+    status: Optional[MemoryStatus] = None
 
     @field_validator("topic", "summary")
     @classmethod
@@ -105,6 +107,19 @@ class MemoryEditRequest(BaseModel):
         if cleaned == "":
             raise ValueError("must not be empty")
         return cleaned
+
+
+class PlanQuestionsRequest(BaseModel):
+    """The prep sheet's core questions, as indexes into its current list: new order, some left out."""
+
+    question_order: List[int] = Field(min_length=1, max_length=20)
+
+    @field_validator("question_order")
+    @classmethod
+    def _unique(cls, value: List[int]) -> List[int]:
+        if len(set(value)) != len(value):
+            raise ValueError("each question may appear only once")
+        return value
 
 
 class Credentials(BaseModel):
@@ -394,13 +409,28 @@ def create_app(cfg: Settings = settings, clerk: Optional[ClerkAuth] = None) -> F
         plan_store.save(plan)
         return plan.model_dump()
 
-    @application.get("/api/sessions/{plan_id}")
-    async def get_plan(plan_id: str, user: Optional[User] = Depends(optional_user)) -> dict:
-        """The interview page reloads its prep sheet by id (after a refresh or a restart)."""
+    def _visible_plan(plan_id: str, user: Optional[User]):
         plan = plan_store.get(plan_id)
         # Someone else's plan gets the same 404 as a missing one, so its existence does not leak.
         if plan is None or (plan.user_id and (user is None or user.id != plan.user_id)):
             raise HTTPException(status_code=404, detail="This prep sheet has expired. Please make a new one.")
+        return plan
+
+    @application.get("/api/sessions/{plan_id}")
+    async def get_plan(plan_id: str, user: Optional[User] = Depends(optional_user)) -> dict:
+        """The interview page reloads its prep sheet by id (after a refresh or a restart)."""
+        return _visible_plan(plan_id, user).model_dump()
+
+    @application.patch("/api/sessions/{plan_id}/questions")
+    async def reorder_plan_questions(
+        plan_id: str, body: PlanQuestionsRequest, user: Optional[User] = Depends(optional_user)
+    ) -> dict:
+        """The candidate drags the core questions into the order they want, or removes some."""
+        plan = _visible_plan(plan_id, user)
+        if any(i < 0 or i >= len(plan.core_questions) for i in body.question_order):
+            raise HTTPException(status_code=400, detail="That question is not on this prep sheet.")
+        plan = plan.model_copy(update={"core_questions": [plan.core_questions[i] for i in body.question_order]})
+        plan_store.save(plan)
         return plan.model_dump()
 
     # ── Phase 4: Coaching Notebook (transparency & control) ─────────────────
@@ -468,14 +498,22 @@ def create_app(cfg: Settings = settings, clerk: Optional[ClerkAuth] = None) -> F
         user_id = user.id
         item = _owned_memory(memory_id, user_id)
         updated = memory_store.update(
-            memory_id, topic=body.topic, summary=body.summary, latest_score=body.latest_score
+            memory_id, topic=body.topic, summary=body.summary, latest_score=body.latest_score,
+            status=body.status,
         )
+        moved = body.status is not None and body.status != item.status
+        if moved and body.status == MemoryStatus.RESOLVED:
+            message = f'You marked "{item.topic}" as mastered.'
+        elif moved:
+            message = f'You put "{item.topic}" back on your list.'
+        else:
+            message = f'You edited "{item.topic}".'
         memory_store.log_audit(
             MemoryAuditEntry(
                 user_id=user_id, session_id="manual", op=MemoryOp.UPDATE, memory_id=memory_id,
                 topic=updated.topic if updated else item.topic, reason="Edited manually by user.",
                 before_score=item.latest_score, after_score=updated.latest_score if updated else None,
-                message=f'You edited "{item.topic}".',
+                message=message,
             )
         )
         return updated.model_dump(mode="json") if updated else {}

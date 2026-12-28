@@ -130,6 +130,19 @@ def test_users_only_see_and_change_their_own_notebook(client):
     assert client.patch(f"/api/memory/{mem_id}", json={"summary": "Mine"}, headers=headers(alex)).status_code == 200
 
 
+def test_a_note_can_be_marked_mastered_and_put_back(client):
+    alex = signup(client, "alex@example.com")
+    mem_id = _seed_memory(client, alex["_user"]["id"])
+    url = f"/api/memory/{mem_id}"
+
+    assert client.patch(url, json={"status": "resolved"}, headers=headers(alex)).json()["status"] == "resolved"
+    notebook = client.get("/api/memory", headers=headers(alex)).json()
+    assert notebook["audit"][0]["message"] == 'You marked "Rate Limiting" as mastered.'
+
+    assert client.patch(url, json={"status": "active"}, headers=headers(alex)).json()["status"] == "active"
+    assert client.patch(url, json={"status": "deleted"}, headers=headers(alex)).status_code == 422
+
+
 def test_prepare_uses_the_logged_in_user_and_guests_get_no_memory(client):
     alex = signup(client, "alex@example.com")
     _seed_memory(client, alex["_user"]["id"], topic="Redis")

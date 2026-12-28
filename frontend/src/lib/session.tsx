@@ -1,6 +1,6 @@
 import { createContext, ReactNode, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { AuthDialog } from "../components/AuthDialog";
-import { AuthUser, fetchMe, logout, tokenStore } from "./auth";
+import { AuthSession, AuthUser, fetchMe, logout, tokenStore } from "./auth";
 
 export type AuthMode = "login" | "signup";
 
@@ -15,6 +15,10 @@ export interface SessionValue {
   ready: boolean;
   openAuth: (mode: AuthMode) => void;
   signOut: () => Promise<void>;
+  /** Clerk's own profile screen (name, photo, connected Google account). Not offered for password login. */
+  manageAccount?: () => void;
+  /** Password login only: sign in with a session returned by the server (used by the Sign in page's form). */
+  acceptSession?: (session: AuthSession) => void;
 }
 
 export const SessionContext = createContext<SessionValue | null>(null);
@@ -48,9 +52,19 @@ export function SessionProvider({ apiBaseUrl, children }: { apiBaseUrl: string; 
     setUser(null);
   }, [apiBaseUrl, token]);
 
+  const acceptSession = useCallback((session: AuthSession) => {
+    tokenStore.set(session.token);
+    setToken(session.token);
+    setUser(session.user);
+    setAuthOpen(null);
+  }, []);
+
   const value = useMemo<SessionValue>(
-    () => ({ apiBaseUrl, provider: "password", token: user ? token : null, user, ready, openAuth: setAuthOpen, signOut }),
-    [apiBaseUrl, token, user, ready, signOut]
+    () => ({
+      apiBaseUrl, provider: "password", token: user ? token : null, user, ready,
+      openAuth: setAuthOpen, signOut, acceptSession,
+    }),
+    [apiBaseUrl, token, user, ready, signOut, acceptSession]
   );
 
   return (
@@ -61,12 +75,7 @@ export function SessionProvider({ apiBaseUrl, children }: { apiBaseUrl: string; 
           apiBaseUrl={apiBaseUrl}
           initialMode={authOpen}
           onClose={() => setAuthOpen(null)}
-          onAuthed={(session) => {
-            tokenStore.set(session.token);
-            setToken(session.token);
-            setUser(session.user);
-            setAuthOpen(null);
-          }}
+          onAuthed={acceptSession}
         />
       )}
     </SessionContext.Provider>

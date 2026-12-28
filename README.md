@@ -37,9 +37,9 @@ npm install
 npm run dev
 ```
 Open `http://localhost:3000`:
-1. **Prepare:** paste a resume and job description (or press *Try a sample*) and generate the prep sheet.
-2. **Perform:** press *Start interview*, allow the microphone and answer out loud. No mic? Type answers in the transcript panel. Drag the divider to compare *their view* with *your view*.
-3. **Review:** see your score, verdict, live coach notes and the coaching notebook.
+1. **Prepare:** drop in a resume and paste a job description (or press *Try a sample*) and generate the prep sheet. Drag the questions (or use the arrows) to set the order they're asked in.
+2. **Perform:** press *Start interview*, allow the microphone and answer out loud. No mic? Type answers in the transcript panel. *Live coach* shows each answer's scores as you go.
+3. **Review:** see your score, verdict and answer-by-answer debrief. Signed in, your dashboard keeps every interview and a coaching notebook: drag a note to *Mastered* when you've nailed it.
 
 The frontend reads `VITE_API_URL` and `VITE_WS_URL` (defaults: `http://localhost:8000`, `ws://localhost:8000/ws/interview`).
 
@@ -90,4 +90,4 @@ See [evals/README.md](./evals/README.md) for suites, faults and thresholds.
 
 ## Credits
 
-Call-room photos are from [Burst by Shopify](https://burst.shopify.com) (free license, see `frontend/public/room/README.md`). The Callback mascot "Cally" is original artwork.
+Fonts: Bricolage Grotesque, Inter and JetBrains Mono (Google Fonts, SIL Open Font License). Icons: [Lucide](https://lucide.dev) (ISC).

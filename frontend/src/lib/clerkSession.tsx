@@ -19,6 +19,7 @@ export function ClerkSessionProvider({ apiBaseUrl, children }: { apiBaseUrl: str
       id: userId,
       email: clerkUser?.primaryEmailAddress?.emailAddress ?? "",
       created_at: clerkUser?.createdAt ? clerkUser.createdAt.getTime() / 1000 : 0,
+      name: clerkUser?.fullName ?? undefined,
     };
   }, [isSignedIn, userId, clerkUser]);
 
@@ -31,6 +32,7 @@ export function ClerkSessionProvider({ apiBaseUrl, children }: { apiBaseUrl: str
       ready: isLoaded,
       openAuth: (mode) => (mode === "signup" ? clerk.openSignUp() : clerk.openSignIn()),
       signOut: () => clerk.signOut(),
+      manageAccount: () => clerk.openUserProfile(),
     }),
     [apiBaseUrl, userId, isSignedIn, user, isLoaded, clerk]
   );

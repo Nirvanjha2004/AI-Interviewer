@@ -1,9 +1,12 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { FinalScorecard, InterviewSummary, MemoryItem } from "../../lib/interviewApi";
 import { AuthDialog } from "../AuthDialog";
-import { InterviewHistory } from "../InterviewHistory";
-import { MemoryProfilePanel } from "../MemoryProfilePanel";
+import { HistoryTable } from "../dashboard/HistoryTable";
+import { NotebookBoard } from "../dashboard/NotebookBoard";
+import { Debrief } from "../Debrief";
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
 
@@ -47,49 +50,104 @@ describe("AuthDialog", () => {
   });
 });
 
-describe("MemoryProfilePanel", () => {
-  it("asks guests to log in and never calls the API", () => {
-    const f = vi.spyOn(globalThis, "fetch");
-    const onLogin = vi.fn();
-    render(<MemoryProfilePanel apiBaseUrl="http://api" token={null} onLoginClick={onLogin} refreshKey={0} />);
-    fireEvent.click(screen.getByRole("button", { name: /log in to keep a notebook/i }));
-    expect(onLogin).toHaveBeenCalled();
-    expect(f).not.toHaveBeenCalled();
+const summary = (id: string, role: string, score: number, rec: string): InterviewSummary => ({
+  session_id: id, role_title: role, overall_score: score, recommendation: rec, turns_evaluated: 3, created_at: Date.now() / 1000,
+});
+
+describe("HistoryTable", () => {
+  const items = [
+    summary("s1", "Backend Engineer", 4.2, "Strong Hire — solid depth"),
+    summary("s2", "Data Engineer", 2.4, "Needs More Practice — vague"),
+  ];
+  const renderTable = (list = items, onDelete = vi.fn()) =>
+    render(<MemoryRouter><HistoryTable items={list} onDelete={onDelete} /></MemoryRouter>);
+
+  it("searches, filters by verdict and clears", () => {
+    renderTable();
+    expect(screen.getAllByRole("row")).toHaveLength(3);
+    fireEvent.change(screen.getByLabelText("Search interviews"), { target: { value: "data" } });
+    expect(screen.queryByText("Backend Engineer")).toBeNull();
+    expect(screen.getByText("Data Engineer")).toBeTruthy();
+
+    fireEvent.change(screen.getByLabelText("Search interviews"), { target: { value: "" } });
+    fireEvent.click(screen.getByRole("button", { name: "Hire" }));
+    expect(screen.queryByText("Data Engineer")).toBeNull();
+
+    fireEvent.change(screen.getByLabelText("Search interviews"), { target: { value: "zzz" } });
+    expect(screen.getByText("No interviews match.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
+    expect(screen.getByText("Data Engineer")).toBeTruthy();
+  });
+
+  it("sorts by score", () => {
+    renderTable([items[1], items[0]]);
+    fireEvent.click(screen.getByRole("button", { name: /Score/ }));
+    const firstRow = screen.getAllByRole("row")[1];
+    expect(within(firstRow).getByText("Backend Engineer")).toBeTruthy();
+  });
+
+  it("asks to delete from the row menu", () => {
+    const onDelete = vi.fn();
+    renderTable(items, onDelete);
+    fireEvent.click(screen.getAllByRole("button", { name: /Actions for Backend Engineer/ })[0]);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Delete interview" }));
+    expect(onDelete).toHaveBeenCalledWith(items[0]);
+  });
+
+  it("shows a first-run empty state", () => {
+    renderTable([]);
+    expect(screen.getByText("No finished interviews yet.")).toBeTruthy();
   });
 });
 
-describe("InterviewHistory", () => {
-  const summary = {
-    session_id: "s1", role_title: "Backend Engineer", overall_score: 4.2,
-    recommendation: "Hire — solid depth", turns_evaluated: 3, created_at: Date.now() / 1000,
-  };
-  const record = {
-    ...summary, user_turns: [],
-    scorecard: {
-      role_title: "Backend Engineer", candidate_name: "Alex", turns_evaluated: 3,
-      avg_technical_depth: 4, avg_clarity: 4, avg_role_alignment: 4, overall_score: 4.2,
-      strengths: ["Redis"], weak_areas: ["Kafka"], recommendation: "Hire — solid depth", turn_evaluations: [],
-    },
-  };
+const note = (id: string, topic: string, status: MemoryItem["status"]): MemoryItem => ({
+  id, category: "weak_area", topic, summary: `${topic} summary`, latest_score: 2, times_observed: 2,
+  status, created_at: 0, updated_at: 0, user_id: "u", source_session_id: null,
+} as unknown as MemoryItem);
 
-  it("lists interviews, opens a debrief and deletes one", async () => {
-    const f = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
-      if (init?.method === "DELETE") return json({ deleted: "s1" });
-      if (String(url).endsWith("/api/interviews")) return json({ interviews: f.mock.calls.some(([, i]) => i?.method === "DELETE") ? [] : [summary] });
-      return json(record);
-    });
-    render(<InterviewHistory apiBaseUrl="http://api" token="tok" refreshKey={0} />);
-
-    fireEvent.click(await screen.findByRole("button", { name: /Backend Engineer/ }));
-    expect(await screen.findByLabelText("Final interview report")).toBeTruthy();
-
-    fireEvent.click(screen.getByRole("button", { name: /Delete interview/ }));
-    expect(await screen.findByText("No finished interviews yet.")).toBeTruthy();
-    expect(screen.queryByLabelText("Final interview report")).toBeNull();
+describe("NotebookBoard", () => {
+  it("puts notes in the right column and opens one", () => {
+    const onOpen = vi.fn();
+    const memories = [note("m1", "Quantify outcomes", "active"), note("m2", "Rambling openings", "resolved")];
+    render(<NotebookBoard memories={memories} onMove={vi.fn()} onOpen={onOpen} />);
+    const working = screen.getByRole("region", { name: "Working on" });
+    const mastered = screen.getByRole("region", { name: "Mastered" });
+    expect(within(working).getByText("Quantify outcomes")).toBeTruthy();
+    expect(within(mastered).getByText("Rambling openings")).toBeTruthy();
+    fireEvent.click(within(working).getByText("Quantify outcomes"));
+    expect(onOpen).toHaveBeenCalledWith(memories[0]);
   });
 
-  it("renders nothing for guests", () => {
-    const { container } = render(<InterviewHistory apiBaseUrl="http://api" token={null} refreshKey={0} />);
-    expect(container.innerHTML).toBe("");
+  it("shows a drop hint in an empty column", () => {
+    render(<NotebookBoard memories={[note("m1", "Quantify outcomes", "active")]} onMove={vi.fn()} onOpen={vi.fn()} />);
+    expect(screen.getByText(/Drag a note here once you've nailed it/)).toBeTruthy();
+  });
+});
+
+describe("Debrief", () => {
+  const scorecard: FinalScorecard = {
+    role_title: "Backend Engineer", candidate_name: "Alex", turns_evaluated: 1,
+    avg_technical_depth: 4, avg_clarity: 3, avg_role_alignment: 4, overall_score: 3.7,
+    strengths: ["Concrete retry design"], weak_areas: ["Breaker thresholds"],
+    recommendation: "Lean Hire — clear system design",
+    turn_evaluations: [{
+      turn_id: 1, stage: "core_questions", topic: "Retries", technical_depth: 4, clarity: 3, role_alignment: 4,
+      detected_weak_area: "Thresholds stayed vague", needs_probe: true, whisper_to_interviewer: "Ask what tripped it",
+      prompt_injection_detected: false,
+    }],
+  } as FinalScorecard;
+
+  it("shows the verdict and switches tabs", () => {
+    render(<Debrief scorecard={scorecard} meta="DEC 28" userTurns={["My answer"]} />);
+    expect(screen.getByLabelText("Final interview report")).toBeTruthy();
+    expect(screen.getByText("Lean Hire")).toBeTruthy();
+    expect(screen.getByText("Concrete retry design")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("tab", { name: "Answer by answer" }));
+    // The flagged answer starts open.
+    expect(screen.getByText("Ask what tripped it")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("tab", { name: "Transcript" }));
+    expect(screen.getByText("My answer")).toBeTruthy();
   });
 });
