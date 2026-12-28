@@ -54,6 +54,20 @@ _ALSO_WRITTEN: Dict[str, Tuple[str, ...]] = {
 }
 
 
+# Said in most technical interviews, and rarely written in a resume. Always expected.
+COMMON_TERMS: Tuple[str, ...] = (
+    "singly linked list", "doubly linked list", "linked list", "hash map", "binary search tree",
+    "binary search", "time complexity", "space complexity", "Big O", "dynamic programming",
+    "recursion", "priority queue", "race condition", "deadlock", "mutex", "idempotent",
+    "latency", "throughput", "Redis", "Postgres",
+)
+
+
+def with_common_terms(terms) -> List[str]:
+    """The terms of this interview first, then the usual ones, up to the limit."""
+    return list(dict.fromkeys([*terms, *COMMON_TERMS]))[:MAX_KEY_TERMS]
+
+
 def _pattern(term: str) -> re.Pattern[str]:
     spellings = "|".join(re.escape(s) for s in (term, *_ALSO_WRITTEN.get(term, ())))
     flags = 0 if term in _CASE_SENSITIVE else re.IGNORECASE

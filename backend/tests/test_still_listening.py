@@ -84,12 +84,12 @@ async def test_the_message_goes_away_even_if_no_words_came(monkeypatch):
 
 
 async def test_speech_during_the_wait_is_not_lost(monkeypatch):
-    """The browser keeps sending audio. It waits in line and becomes the next turn."""
+    """The browser keeps sending audio. It waits in line and continues the same answer."""
     session, events = make_session(SlowSTT(0.2, ["I used Redis.", "Wait, I meant Postgres."]), monkeypatch)
     await speak(session)
     await speak(session)
     finals = [e["text"] for e in events if e["type"] == "stt.final"]
-    assert finals == ["I used Redis.", "Wait, I meant Postgres."]
+    assert finals == ["I used Redis.", "I used Redis. Wait, I meant Postgres."]
     await session.close()
 
 

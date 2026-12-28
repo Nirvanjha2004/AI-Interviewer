@@ -160,6 +160,8 @@ export function RoomStage(props: RoomStageProps) {
       : "Waiting to start"
     : props.stillListening
     ? "Still listening…"
+    : props.partialCaption
+    ? "Listening to you"
     : aiState === "speaking"
     ? "Interviewer speaking"
     : aiState === "listening"
@@ -312,7 +314,10 @@ export function RoomStage(props: RoomStageProps) {
             })}
             {props.partialCaption && (
               <div className="line you partial">
-                <p>{props.partialCaption}</p>
+                <p>
+                  {props.partialCaption}
+                  <span className="cursor" />
+                </p>
               </div>
             )}
           </div>

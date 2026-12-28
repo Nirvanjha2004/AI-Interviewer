@@ -3,6 +3,8 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import copy
+from dataclasses import dataclass
 import logging
 import time
 import uuid
@@ -24,6 +26,7 @@ from app.voice.protocol import (
     MetricsTurnEvent,
     STTFinalEvent,
     STTPartialEvent,
+    STTReopenedEvent,
     STTStatusEvent,
     STTWaitingEvent,
     ScorerTurnEvaluatedEvent,
@@ -59,6 +62,22 @@ STILL_LISTENING_AFTER_S = 2.0
 # Shortest wait for the rest of a sentence. Audio that queued up while we waited for the
 # transcript is read in this time, so speech in it is noticed.
 MIN_HOLD_S = 0.3
+
+
+# Speaking again before this much of the reply has played means they had not finished.
+CONTINUE_WITHIN_S = 1.5
+
+
+@dataclass
+class OpenTurn:
+    """What a spoken answer changed, so it can be undone if the candidate carries on."""
+
+    turn_id: int
+    text: str
+    state: Optional[dict]
+    spoken_question: str
+    user_entry: Optional[dict] = None
+    grading: Optional[asyncio.Task] = None
 
 
 class VoiceSession:
@@ -118,6 +137,7 @@ class VoiceSession:
         self._hold_timer: Optional[asyncio.Task] = None
         self._unfinished_wait_s = unfinished_wait_ms / 1000
         self._bg_tasks: Set[asyncio.Task] = set()
+        self._open_turn: Optional[OpenTurn] = None
         self._last_question_asked: str = ""
         self._scorecard_emitted: bool = False
 
@@ -225,6 +245,7 @@ class VoiceSession:
                 if not self._takes_the_floor(final_text):
                     self._undecided = False
                     await self._resume_reply()
+                    await self._emit(STTPartialEvent(turn_id=turn_id, text="").model_dump())
                     return
                 await self._confirm_interruption()
             if looks_unfinished(final_text) and not self.is_ai_speaking:
@@ -237,7 +258,7 @@ class VoiceSession:
                 return
             await self._deliver_answer(final_text)
 
-    async def _deliver_answer(self, text: str) -> None:
+    async def _deliver_answer(self, text: str, spoken: bool = True) -> None:
         """The candidate's turn is over: hand it, with any held first part, to the AI."""
         self._stop_hold_timer()
         text, self._held_text = self._with_held(text), ""
@@ -245,7 +266,7 @@ class VoiceSession:
         self.latency.mark_stt_final(turn_id)
         if text:
             await self._emit(STTFinalEvent(turn_id=turn_id, text=text).model_dump())
-            await self._start_ai_response(turn_id, text)
+            await self._start_ai_response(turn_id, text, spoken)
 
     def _with_held(self, text: str) -> str:
         return f"{self._held_text} {text}".strip()
@@ -279,7 +300,7 @@ class VoiceSession:
             await self.cancel_active_response(reason="new_input")
 
         self.latency.mark_user_speech_ended(self.current_turn_id + 1)
-        await self._deliver_answer(cleaned)
+        await self._deliver_answer(cleaned, spoken=False)
 
     async def _final_transcript(self) -> str:
         task = asyncio.create_task(self.stt.finalize())
@@ -338,8 +359,44 @@ class VoiceSession:
 
     async def _confirm_interruption(self) -> None:
         self._undecided = False
-        if self.is_ai_speaking:
-            await self.cancel_active_response(reason="barge_in")
+        if not self.is_ai_speaking:
+            return
+        turn, reply = self._open_turn, self._reply
+        carrying_on = (
+            turn is not None and reply is not None and reply.turn_id == turn.turn_id
+            and reply.played_s(self._clock()) < CONTINUE_WITHIN_S
+        )
+        await self.cancel_active_response(reason="continued" if carrying_on else "barge_in")
+        if carrying_on:
+            await self._reopen_turn(turn, reply)
+
+    async def _reopen_turn(self, turn: OpenTurn, reply: ReplyPlayback) -> None:
+        """Take back the last answer: they were still giving it."""
+        self._open_turn = None
+        if turn.grading is not None:
+            turn.grading.cancel()
+        if self.scorer is not None:
+            self.scorer.evaluations[:] = [e for e in self.scorer.evaluations if e.turn_id != turn.turn_id]
+        dropped = (turn.user_entry, reply.history_entry)
+        self.history = [m for m in self.history if not any(m is d for d in dropped)]
+        reply.history_entry = None
+        self._last_question_asked = reply.previous_question
+        if hasattr(self.llm, "_last_question"):
+            self.llm._last_question = turn.spoken_question
+        self._held_text = turn.text
+        await self._emit(STTReopenedEvent(turn_id=turn.turn_id).model_dump())
+        if self.state_machine is not None and turn.state is not None:
+            self.state_machine.__dict__.update(turn.state)
+            await self._emit(
+                StageChangedEvent(
+                    stage=self.state_machine.stage.value,
+                    topic=self.state_machine.current_topic,
+                    question_index=self.state_machine.question_index,
+                    total_questions=len(self.state_machine.plan.core_questions),
+                    reason="answer_continued",
+                ).model_dump()
+            )
+        await self._emit(STTPartialEvent(turn_id=turn.turn_id + 1, text=turn.text).model_dump())
 
     def _stop_resume_timer(self) -> None:
         if self._resume_timer is not None:
@@ -443,9 +500,9 @@ class VoiceSession:
         candidate_answer: str,
         emit_scorecard_after: bool,
         grade: bool = True,
-    ) -> None:
+    ) -> Optional[asyncio.Task]:
         if self.scorer is None:
-            return
+            return None
 
         async def _run_scorer() -> None:
             assert self.scorer is not None
@@ -481,6 +538,7 @@ class VoiceSession:
         task = asyncio.create_task(_run_scorer())
         self._bg_tasks.add(task)
         task.add_done_callback(self._bg_tasks.discard)
+        return task
 
     async def _run_wrap_up_hook(self, scorecard: FinalScorecard) -> None:
         """Phase 4: let the Coaching Notebook learn from this session (never breaks the call)."""
@@ -493,8 +551,16 @@ class VoiceSession:
         except Exception:  # noqa: BLE001
             logging.getLogger(__name__).exception("Memory ingestion failed")
 
-    async def _start_ai_response(self, turn_id: int, user_text: str) -> None:
+    async def _start_ai_response(self, turn_id: int, user_text: str, spoken: bool = False) -> None:
         self.history.append({"role": "user", "content": user_text})
+        turn = OpenTurn(
+            turn_id=turn_id,
+            text=user_text,
+            state=copy.copy(self.state_machine.__dict__) if self.state_machine is not None else None,
+            spoken_question=getattr(self.llm, "_last_question", ""),
+            user_entry=self.history[-1],
+        )
+        self._open_turn = turn if spoken else None
 
         if self.state_machine is not None:
             answered_stage = self.state_machine.stage
@@ -518,7 +584,7 @@ class VoiceSession:
             # Asking to hear it again, ending the interview or saying goodbye is not an answer.
             not_answers = ("repeat_requested", "interview_complete", "end_check", "candidate_continues")
             if decision.reason not in not_answers:
-                self._spawn_bg_scorer(
+                turn.grading = self._spawn_bg_scorer(
                     turn_id=turn_id,
                     answered_stage=answered_stage,
                     answered_topic=answered_topic,
@@ -527,6 +593,8 @@ class VoiceSession:
                     emit_scorecard_after=decision.should_emit_scorecard,
                     grade=decision.reason != "candidate_ended",
                 )
+            if decision.should_emit_scorecard:
+                self._open_turn = None  # the scorecard may already be on its way
 
         if hasattr(self.llm, "set_call_context"):
             async def _emit_telemetry(record) -> None:

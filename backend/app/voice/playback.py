@@ -50,6 +50,10 @@ class ReplyPlayback:
         """Seconds of sent audio that are still to be played."""
         return max(0.0, self._ends_at - self._play_time(now))
 
+    def played_s(self, now: float) -> float:
+        """Seconds of this reply the candidate has heard so far."""
+        return max(0.0, self._sent_s[-1] - self.remaining(now))
+
     @property
     def has_audio(self) -> bool:
         return len(self._sent_s) > 1

@@ -11,6 +11,7 @@ export type ServerEvent =
   | { type: "vad.status"; speaking: boolean }
   | { type: "stt.partial"; turn_id: number; text: string }
   | { type: "stt.final"; turn_id: number; text: string }
+  | { type: "stt.reopened"; turn_id: number }
   | { type: "stt.status"; available: boolean }
   | { type: "stt.waiting"; waiting: boolean }
   | { type: "ai.text_delta"; turn_id: number; text: string }

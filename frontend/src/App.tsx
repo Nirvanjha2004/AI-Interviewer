@@ -146,10 +146,16 @@ export default function App() {
     switch (ev.type) {
       case "vad.status":
         setVadSpeaking(ev.speaking);
+        // The caption stays after a pause: only a final transcript or an empty one clears it.
         if (ev.speaking) setAiState("listening");
-        if (!ev.speaking) {
-          setPartialCaption("");
-        }
+        break;
+
+      case "stt.reopened":
+        // Still the same answer: its line goes back to being live.
+        if (speakingTimer.current) window.clearTimeout(speakingTimer.current);
+        setAiState("listening");
+        setTurns((prev) => prev.filter((t) => t.turnId !== ev.turn_id));
+        setEvaluations((prev) => prev.filter((e) => e.turn_id !== ev.turn_id));
         break;
 
       case "stt.partial":

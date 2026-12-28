@@ -69,6 +69,16 @@ Longer explanations are in [docs/notes](notes/README.md).
 | "All from me" was heard as "all for me", "wrap up" as "wrap" | Both are understood | this branch |
 | Hanging up mid-reply logged a long error | The late message is dropped quietly | this branch |
 
+## Found by the first real microphone test
+
+| Problem seen | What we changed | Commit |
+|---|---|---|
+| A short pause started a new line and a new answer | If you carry on before the reply is really heard (under 1.5 seconds of it), the same answer and line continue. The half answer is not graded and the interview does not move twice | this branch |
+| The live caption vanished at each pause | It stays, and the status says "Listening to you" while words are arriving | this branch |
+| "singly linked list" was heard as "simple linked list" | Common interview words are always given to Deepgram as key terms | this branch |
+
+Limits: after more than 1.5 seconds of the reply has played, speaking again is a new answer. A very quick "wait, repeat that" in that first moment is joined to your answer instead.
+
 ## How it was tested
 
 - Backend and frontend unit tests, and the eval gate with 33 pretend candidates.

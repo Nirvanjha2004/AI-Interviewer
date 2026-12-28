@@ -27,6 +27,7 @@ from app.gateway.cost_ledger import CostLedger
 from app.gateway.providers.base import LLMProvider
 from app.gateway.providers.mock_llm import MockLLMProvider
 from app.gateway.providers.openai_compat import OpenAICompatProvider
+from app.voice.key_terms import with_common_terms
 from app.gateway.router import LLMGateway
 from app.history.store import HistoryStore
 from app.memory.reconciler import LLMMemoryJudge
@@ -121,7 +122,8 @@ def _extract_mock_reply(messages: List[Dict[str, str]]) -> str:
 def build_stt(cfg: Settings, key_terms: Sequence[str] = ()) -> StreamingSTT:
     if cfg.stt_provider == "deepgram" and cfg.deepgram_api_key:
         return DeepgramStreamingSTT(
-            api_key=cfg.deepgram_api_key, sample_rate=cfg.sample_rate, key_terms=key_terms
+            api_key=cfg.deepgram_api_key, sample_rate=cfg.sample_rate,
+            key_terms=with_common_terms(key_terms),
         )
     return MockStreamingSTT()
 

@@ -45,6 +45,13 @@ class VADStatusEvent(BaseModel):
     speaking: bool
 
 
+class STTReopenedEvent(BaseModel):
+    """The candidate carried on: answer `turn_id` is open again, so drop its lines."""
+
+    type: Literal["stt.reopened"] = "stt.reopened"
+    turn_id: int
+
+
 class STTPartialEvent(BaseModel):
     """Live gray closed-captions while the candidate is still speaking."""
 
@@ -172,6 +179,7 @@ class MemoryUpdatedEvent(BaseModel):
 ServerEvent = Union[
     SessionReadyEvent,
     VADStatusEvent,
+    STTReopenedEvent,
     STTPartialEvent,
     STTFinalEvent,
     STTStatusEvent,
