@@ -117,3 +117,46 @@ def test_the_wrap_up_does_not_promise_next_steps():
     agent = InterviewerAgent(build_interview_plan(RESUME, JD))
     prompt = agent._build_system_prompt(StageDecision(stage=InterviewStage.WRAP_UP, topic="Wrap-Up", question_index=0, reason="x"))
     assert "practice interview: do not mention next steps" in prompt
+
+
+# ── found by speaking to it ─────────────────────────────────────────────────
+
+def test_a_goodbye_the_recogniser_slightly_misheard_is_still_understood():
+    sm = machine()
+    assert sm.advance_after_candidate_turn("That is all for me. Thank you.").reason == "end_check"
+    assert sm.advance_after_candidate_turn("Yes. Let's wrap").reason == "candidate_ended"
+
+
+def test_the_model_is_told_not_to_close_the_interview_by_itself():
+    agent = InterviewerAgent(build_interview_plan(RESUME, JD))
+    prompt = agent._build_system_prompt(StageDecision(stage=InterviewStage.FOLLOW_UP, topic="Python", question_index=0, reason="x"))
+    assert "practice interview: do not mention next steps" in prompt
+    assert "Do not end the interview unless the current stage is wrap_up" in prompt
+
+
+async def test_a_call_that_hangs_up_mid_reply_does_not_raise():
+    """Seen in the server log: the cost report was sent after the browser had gone."""
+    from tests.test_batch4_wiring import make_session
+
+    session = make_session([])
+
+    class LLM:
+        def set_call_context(self, session_id, turn_id, on_call_logged):
+            self.hook = on_call_logged
+
+        async def stream_reply(self, history):
+            yield "Hello."
+
+    session.llm = LLM()
+    await session._start_ai_response(1, "hi")
+    await session._active_response_task
+
+    async def gone(event):
+        raise RuntimeError("socket closed")
+
+    class Record:
+        def to_dict(self):
+            return {}
+
+    session._emit = gone
+    await session.llm.hook(Record())  # must not raise

@@ -1,5 +1,7 @@
 # Discussion notes, phase by phase
 
+For a single list of every problem and change, see [CHANGES](../CHANGES.md).
+
 Plain-English notes on how each phase works, what was broken and what is still open.
 
 | Phase | Notes | Branch |
@@ -18,4 +20,4 @@ Each branch builds on the one above it, so the last one holds everything.
 
 1. **A real LLM has only been tried in two short text interviews** ([notes](live-llm-notes.md)). Timeout and cost need more data.
 2. **The scorer counts keywords.** A list of technical words with no meaning scores 5 of 5.
-3. **No call with a real microphone yet.**
+3. **No call with a person on a real microphone yet.** Calls with a generated voice work.

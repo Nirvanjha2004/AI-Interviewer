@@ -38,6 +38,14 @@ After the change, 8 of 8 calls needed no retry. The slowest first word took 2.4 
 
 The goodbye itself is not graded.
 
+## Found by speaking to it
+
+Text tests did not show these, because typing has no mishearing.
+
+- "That is all from me" was heard as "for me", so the goodbye was missed. Both now work.
+- "Yes, let's wrap up" was once heard as "Yes, let's wrap". That works too.
+- In the middle of the interview the model said "we'll be in touch". The rule now applies to every reply.
+
 ## Still open
 
 - Only English phrases like the ones above are understood.

@@ -530,7 +530,7 @@ class VoiceSession:
 
         if hasattr(self.llm, "set_call_context"):
             async def _emit_telemetry(record) -> None:
-                await self._emit(TelemetryLLMCallEvent(record=record.to_dict()).model_dump())
+                await self._safe_emit(TelemetryLLMCallEvent(record=record.to_dict()).model_dump())
 
             self.llm.set_call_context(
                 session_id=self.session_id,

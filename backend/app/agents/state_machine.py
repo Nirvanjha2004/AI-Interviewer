@@ -41,12 +41,12 @@ _END_REQUEST = re.compile(
     r"|(?:let's|lets|can we|could we) (?:end|stop|finish|wrap up) (?:it )?here"
 )
 _MAYBE_END = re.compile(
-    r"(?:that(?:'s| is| was)|that will be) (?:all|it)(?: from (?:me|my side))?"
+    r"(?:that(?:'s| is| was)|that will be) (?:all|it)(?: (?:from|for) (?:me|my side))?"
     r"|i(?:'m| am) (?:done|finished)|i have nothing (?:else|more)(?: to (?:add|say))?"
 )
 _CONFIRM_END = re.compile(
-    r"(?:yes|yeah|yep|sure)(?: please)?(?: (?:(?:let's|lets) )?(?:wrap(?: it)? up|end it|stop here))?(?: please)?"
-    r"|(?:(?:let's|lets) )?(?:wrap(?: it)? up|end it|stop here)(?: please)?"
+    r"(?:yes|yeah|yep|sure)(?: please)?(?: (?:(?:let's|lets) )?(?:wrap(?: it)?(?: up)?|end it|stop here))?(?: please)?"
+    r"|(?:(?:let's|lets) )?(?:wrap(?: it)?(?: up)?|end it|stop here)(?: please)?"
 )
 _DECLINE_END = re.compile(
     r"(?:no |not yet )?(?:(?:let's|lets) )?(?:continue|keep going|carry on|go on)(?: please)?|no|not yet"

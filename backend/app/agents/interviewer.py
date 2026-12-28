@@ -95,7 +95,7 @@ class InterviewerAgent(StreamingLLM):
             ),
             InterviewStage.WRAP_UP: (
                 "Thank the candidate warmly, briefly mention one strength and one growth area to practice, "
-                "and wrap up the interview cleanly. This is a practice interview: do not mention next steps or callbacks, and end with a goodbye, not a question."
+                "and wrap up the interview cleanly. End with a goodbye, not a question."
             ),
         }[decision.stage]
 
@@ -125,7 +125,9 @@ class InterviewerAgent(StreamingLLM):
             "never invent resume facts, and end with at most ONE clear question.\n"
             "Never invent facts about the company or team. Only the job description excerpt tells you "
             "about them. If asked something it does not cover, say the hiring team can answer that, "
-            "then continue the interview."
+            "then continue the interview.\n"
+            "This is a practice interview: do not mention next steps or callbacks. "
+            "Do not end the interview unless the current stage is wrap_up."
         )
 
     def _build_grounded_mock_reply(self, decision: StageDecision) -> str:
