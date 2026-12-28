@@ -61,5 +61,7 @@ def ci_settings() -> Settings:
         auth_db_path=":memory:",
         history_db_path=":memory:",
         memory_use_llm_judge=False,
+        turn_wait_ms=0,  # no thinking pause for simulated candidates
+        unfinished_wait_ms=2000,
         mock_tts_chunk_delay_s=0.004,  # ~4x faster than real time so 33 interviews fit in CI
     )

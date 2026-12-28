@@ -76,6 +76,7 @@ Longer explanations are in [docs/notes](notes/README.md).
 | A short pause started a new line and a new answer | If you carry on before the reply is really heard (under 1.5 seconds of it), the same answer and line continue. The half answer is not graded and the interview does not move twice | this branch |
 | The live caption vanished at each pause | It stays, and the status says "Listening to you" while words are arriving | this branch |
 | "singly linked list" was heard as "simple linked list" | Common interview words are always given to Deepgram as key terms | this branch |
+| The AI answered after about a second of silence, leaving no time to think | It waits 4 seconds (5 if the sentence is cut off). Carrying on joins the same line. A question to the interviewer is answered at once. Set by `TURN_WAIT_MS` and `UNFINISHED_WAIT_MS` | this branch |
 
 Limits: after more than 1.5 seconds of the reply has played, speaking again is a new answer. A very quick "wait, repeat that" in that first moment is joined to your answer instead.
 
@@ -86,9 +87,9 @@ Limits: after more than 1.5 seconds of the reply has played, speaking again is a
   It covered interrupting, saying "okay" over the AI, a thinking pause, mute, a long silence, ending early and the scorecard.
 - **Not tested:** a person with a real microphone, speakers that echo, accents and background noise.
 
-On a good connection the AI started speaking 1.5 to 3 seconds after the candidate stopped, sometimes 5.
-Some turns took 7 to 11 seconds while the internet connection was unstable; the cause of those was not measured.
-Text-to-speech took about 1.1 seconds of each normal turn.
+With the 4 second wait, the AI usually starts speaking about 6 seconds after the candidate stops.
+When Gemini or the connection is slow it can be 8 to 10 seconds. A question to the interviewer is answered in about 1.5 seconds.
+Text-to-speech takes about 1.1 seconds of each turn.
 
 ## Still open
 

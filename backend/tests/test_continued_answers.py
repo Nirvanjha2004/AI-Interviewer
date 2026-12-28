@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import asyncio
 
+import pytest
+
+from app.config import Settings
 from app.agents.scorer import ScorerAgent
 from app.agents.state_machine import InterviewStateMachine
 from app.documents.briefing import build_interview_plan
@@ -82,3 +85,47 @@ def test_common_interview_words_follow_the_terms_from_the_documents():
     assert terms[0] == "Redis"
     assert "singly linked list" in terms
     assert len(terms) <= 50 and len(set(terms)) == len(terms)
+
+
+# ── the AI gives the candidate time to think ────────────────────────────────
+
+
+def patient(*texts, wait_ms: int = 1200):
+    session, events = make_session(*texts, wait_ms=wait_ms)
+    session._turn_wait_s = wait_ms / 1000  # 600ms of it have passed when speech ends
+    return session, events
+
+
+async def test_the_ai_waits_before_answering_a_finished_sentence():
+    session, events = patient(FIRST)
+    await speak(session)
+    await asyncio.sleep(0.2)
+    assert answers(session) == []
+    assert [e for e in events if e["type"] == "stt.partial"][-1]["text"] == FIRST  # still on screen
+    await asyncio.sleep(0.7)
+    assert answers(session) == [FIRST]
+    await session.close()
+
+
+async def test_carrying_on_during_the_wait_is_one_answer():
+    session, events = patient(FIRST, SECOND)
+    await speak(session)
+    await asyncio.sleep(0.2)
+    await speak(session)
+    await asyncio.sleep(0.9)
+    assert answers(session) == [f"{FIRST} {SECOND}"]
+    assert not [e for e in events if e["type"] == "stt.reopened"]  # nothing had to be undone
+    await session.close()
+
+
+@pytest.mark.parametrize("text", ["Can you repeat the question?", "Sorry, what do you mean", "What is the team like?"])
+async def test_a_question_to_the_interviewer_is_answered_at_once(text):
+    session, _ = patient(text)
+    await speak(session)
+    assert answers(session) == [text]
+    await session.close()
+
+
+def test_the_wait_is_four_seconds_unless_changed():
+    fields = Settings.model_fields
+    assert (fields["turn_wait_ms"].default, fields["unfinished_wait_ms"].default) == (4000, 5000)

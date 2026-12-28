@@ -508,6 +508,7 @@ def create_app(cfg: Settings = settings) -> FastAPI:
             on_wrap_up=ingest_memory if plan is not None and plan.user_id else None,
             interrupt_decision_ms=cfg.interrupt_decision_ms,
             unfinished_wait_ms=cfg.unfinished_wait_ms,
+            turn_wait_ms=cfg.turn_wait_ms,
         )
 
         await emit(

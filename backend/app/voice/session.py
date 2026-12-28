@@ -36,6 +36,7 @@ from app.voice.protocol import (
 )
 from app.voice.stt_base import StreamingSTT
 from app.voice.tts_base import StreamingTTS
+from app.agents.state_machine import is_repeat_request
 from app.voice.turn_end import looks_unfinished
 from app.voice.vad import VADEventType, VoiceActivityDetector
 
@@ -100,6 +101,7 @@ class VoiceSession:
         clock: Callable[[], float] = time.monotonic,
         interrupt_decision_ms: int = 1300,
         unfinished_wait_ms: int = 2000,
+        turn_wait_ms: int = 0,
     ) -> None:
         self.session_id = session_id or str(uuid.uuid4())
         self._emit = emit
@@ -136,6 +138,7 @@ class VoiceSession:
         self._held_text: str = ""
         self._hold_timer: Optional[asyncio.Task] = None
         self._unfinished_wait_s = unfinished_wait_ms / 1000
+        self._turn_wait_s = turn_wait_ms / 1000
         self._bg_tasks: Set[asyncio.Task] = set()
         self._open_turn: Optional[OpenTurn] = None
         self._last_question_asked: str = ""
@@ -248,15 +251,25 @@ class VoiceSession:
                     await self._emit(STTPartialEvent(turn_id=turn_id, text="").model_dump())
                     return
                 await self._confirm_interruption()
-            if looks_unfinished(final_text) and not self.is_ai_speaking:
+            wait_s = self._wait_before_answering(final_text)
+            quiet_s = self.vad.end_of_turn_silence_ms / 1000 + time.monotonic() - ended_at
+            if wait_s > quiet_s and not self.is_ai_speaking:
                 self._held_text = self._with_held(final_text)
                 await self._emit(
                     STTPartialEvent(turn_id=turn_id, text=self._held_text).model_dump()
                 )
-                quiet_s = self.vad.end_of_turn_silence_ms / 1000 + time.monotonic() - ended_at
-                self._start_hold_timer(max(MIN_HOLD_S, self._unfinished_wait_s - quiet_s))
+                self._start_hold_timer(max(MIN_HOLD_S, wait_s - quiet_s))
                 return
             await self._deliver_answer(final_text)
+
+    def _wait_before_answering(self, last_part: str) -> float:
+        """Total silence to allow before the AI takes its turn."""
+        text = self._with_held(last_part)
+        if not text or text.endswith("?") or is_repeat_request(last_part):
+            return 0.0  # nothing was said, or they are waiting for us
+        if looks_unfinished(last_part):
+            return max(self._unfinished_wait_s, self._turn_wait_s)
+        return self._turn_wait_s
 
     async def _deliver_answer(self, text: str, spoken: bool = True) -> None:
         """The candidate's turn is over: hand it, with any held first part, to the AI."""
