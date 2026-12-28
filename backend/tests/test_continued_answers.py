@@ -129,3 +129,40 @@ async def test_a_question_to_the_interviewer_is_answered_at_once(text):
 def test_the_wait_is_four_seconds_unless_changed():
     fields = Settings.model_fields
     assert (fields["turn_wait_ms"].default, fields["unfinished_wait_ms"].default) == (4000, 5000)
+
+
+# ── "I'm done" ──────────────────────────────────────────────────────────────
+
+
+async def test_done_sends_the_held_answer_without_waiting():
+    session, _ = patient(FIRST, wait_ms=60_000)
+    await speak(session)
+    assert answers(session) == []
+    await session.finish_turn()
+    assert answers(session) == [FIRST]
+    await asyncio.sleep(0.05)
+    await session.finish_turn()  # a second press changes nothing
+    assert answers(session) == [FIRST] and session.current_turn_id == 1
+    await session.close()
+
+
+async def test_done_pressed_before_the_silence_is_noticed():
+    session, events = patient(FIRST, wait_ms=60_000)
+    await speak(session, quiet_chunks=2)  # still counted as speaking
+    await session.finish_turn()
+    assert answers(session) == [FIRST]
+    assert [e["speaking"] for e in events if e["type"] == "vad.status"] == [True, False]
+    await session.close()
+
+
+async def test_done_with_nothing_said_does_nothing():
+    session, events = patient()
+    await session.finish_turn()
+    assert answers(session) == [] and events == []
+    await session.close()
+
+
+def test_the_browser_can_say_it_is_done():
+    from app.voice.protocol import parse_client_message
+
+    assert parse_client_message({"type": "client.finish_turn"}).type == "client.finish_turn"

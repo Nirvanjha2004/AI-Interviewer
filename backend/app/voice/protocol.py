@@ -17,6 +17,7 @@ class ClientControlMessage(BaseModel):
         "client.mute",
         "client.text_input",
         "client.playback_mark",
+        "client.finish_turn",
     ]
     muted: Optional[bool] = None
     text: Optional[str] = None

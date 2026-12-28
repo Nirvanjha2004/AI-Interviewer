@@ -476,6 +476,7 @@ export default function App() {
           onStart={startCall}
           onEnd={endCall}
           onToggleMute={toggleMute}
+          onDone={() => wsRef.current?.sendFinishTurn()}
         />
       </section>
 

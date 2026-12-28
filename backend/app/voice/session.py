@@ -304,6 +304,20 @@ class VoiceSession:
         except Exception:  # noqa: BLE001 - usually the browser has gone away
             logging.getLogger(__name__).warning("Held answer was not delivered", exc_info=True)
 
+    async def finish_turn(self) -> None:
+        """The candidate pressed "I'm done": answer now instead of waiting out the silence."""
+        if self.is_ai_speaking:
+            return
+        last_part = ""
+        if self.vad.is_speaking:
+            self.vad.reset()
+            self._preroll.clear()
+            await self._emit(VADStatusEvent(speaking=False).model_dump())
+            self.latency.mark_user_speech_ended(self.current_turn_id + 1)
+            last_part = (await self._final_transcript()).strip()
+        if last_part or self._held_text:
+            await self._deliver_answer(last_part)
+
     async def handle_text_input(self, text: str) -> None:
         """Allow typed/dev input through the exact same LLM -> Streaming TTS -> Barge-In pipe."""
         cleaned = text.strip()

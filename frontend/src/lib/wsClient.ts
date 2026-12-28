@@ -119,6 +119,12 @@ export class InterviewWSClient {
     }
   }
 
+  sendFinishTurn(): void {
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      this.ws.send(JSON.stringify({ type: "client.finish_turn" }));
+    }
+  }
+
   sendPlaybackMark(turnId: number, seq: number): void {
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       this.ws.send(JSON.stringify({ type: "client.playback_mark", turn_id: turnId, seq }));

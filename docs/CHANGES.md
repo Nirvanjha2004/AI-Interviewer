@@ -77,6 +77,7 @@ Longer explanations are in [docs/notes](notes/README.md).
 | The live caption vanished at each pause | It stays, and the status says "Listening to you" while words are arriving | this branch |
 | "singly linked list" was heard as "simple linked list" | Common interview words are always given to Deepgram as key terms | this branch |
 | The AI answered after about a second of silence, leaving no time to think | It waits 4 seconds (5 if the sentence is cut off). Carrying on joins the same line. A question to the interviewer is answered at once. Set by `TURN_WAIT_MS` and `UNFINISHED_WAIT_MS` | this branch |
+| With the 4 second wait, a finished answer also had to sit through it | An "I'm done" button, or the Enter key, sends the answer at once | this branch |
 
 Limits: after more than 1.5 seconds of the reply has played, speaking again is a new answer. A very quick "wait, repeat that" in that first moment is joined to your answer instead.
 
