@@ -219,6 +219,7 @@ Plain-English notes on every phase and what's still open: [docs/notes](./docs/no
 
 | | |
 |---|---|
+| [Project overview](./docs/PROJECT-OVERVIEW.md) | Everything in one place: before/after metrics, what is proven and what is not, next steps |
 | [Architecture and glossary](./docs/ARCHITECTURE.md) | How the parts fit, with the words explained |
 | [Phase plans](./docs/phases/README.md) | The five build phases: voice, brain, gateway, memory, evals |
 | [Discussion notes](./docs/notes/README.md) | What was broken, why, and what changed, phase by phase |
