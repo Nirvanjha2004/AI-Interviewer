@@ -234,7 +234,10 @@ def create_app(cfg: Settings = settings, clerk: Optional[ClerkAuth] = None) -> F
         title="Voice Mock Interviewer — Phase 4 Long-Term Memory",
         lifespan=lifespan,
     )
-    allowed_origins = [cfg.frontend_origin, "http://127.0.0.1:3000"]
+    # FRONTEND_ORIGIN may list several sites, comma-separated (e.g. a custom domain and the vercel.app one)
+    allowed_origins = [
+        o.strip().rstrip("/") for o in cfg.frontend_origin.split(",") if o.strip()
+    ] + ["http://127.0.0.1:3000"]
     login_limiter = LoginLimiter()
     if clerk is None and cfg.clerk_secret_key:
         clerk = ClerkAuth(cfg.clerk_secret_key, authorized_parties=allowed_origins)

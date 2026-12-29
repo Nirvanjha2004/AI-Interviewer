@@ -14,7 +14,7 @@ services:
       - key: PORT
         value: "8000"     # the Dockerfile serves on 8000
       - key: FRONTEND_ORIGIN
-        sync: false       # your Vercel URL, e.g. https://callback.vercel.app (no trailing slash)
+        sync: false       # your site(s), comma-separated, e.g. https://callback.nirvan.dev,https://callback-interviewer.vercel.app
       - key: STT_PROVIDER
         value: deepgram
       - key: TTS_PROVIDER

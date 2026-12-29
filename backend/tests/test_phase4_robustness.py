@@ -116,6 +116,23 @@ def test_only_our_own_website_may_open_a_call():
                 assert ws.receive_json()["type"] == "session.ready"
 
 
+def test_several_comma_separated_sites_may_open_a_call():
+    app = create_app(Settings(
+        _env_file=None, ledger_db_path=":memory:", memory_db_path=":memory:",
+        auth_db_path=":memory:", history_db_path=":memory:",
+        frontend_origin="https://callback.example.dev, https://callback.vercel.app/",
+    ))
+    with TestClient(app) as c:
+        for origin in ("https://callback.example.dev", "https://callback.vercel.app"):
+            with c.websocket_connect("/ws/interview", headers={"origin": origin}) as ws:
+                assert ws.receive_json()["type"] == "session.ready"
+            r = c.get("/health", headers={"origin": origin})
+            assert r.headers.get("access-control-allow-origin") == origin
+        with pytest.raises(WebSocketDisconnect):
+            with c.websocket_connect("/ws/interview", headers={"origin": "https://evil.example"}) as ws:
+                ws.receive_json()
+
+
 def test_an_oversized_resume_file_is_refused():
     with client() as c:
         res = c.post("/api/sessions/prepare", data={"jd_text": "Engineer"},
