@@ -1,0 +1,35 @@
+# Render Blueprint for the Callback backend (FastAPI + WebSocket).
+# The frontend is deployed separately on Vercel (see frontend/vercel.json).
+# Secrets are marked `sync: false`: Render asks for them in the dashboard; they are never stored here.
+services:
+  - type: web
+    name: callback-backend
+    runtime: docker
+    rootDir: backend
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    plan: free            # free plan sleeps when idle and has no disk: data/*.db is wiped on restart
+    healthCheckPath: /health
+    envVars:
+      - key: PORT
+        value: "8000"     # the Dockerfile serves on 8000
+      - key: FRONTEND_ORIGIN
+        sync: false       # your Vercel URL, e.g. https://callback.vercel.app (no trailing slash)
+      - key: STT_PROVIDER
+        value: deepgram
+      - key: TTS_PROVIDER
+        value: deepgram
+      - key: LLM_PROVIDER
+        value: openai_compat
+      - key: LLM_BASE_URL
+        value: https://generativelanguage.googleapis.com/v1beta/openai
+      - key: LLM_MODEL
+        value: gemini-3.5-flash-lite
+      - key: LLM_VOICE_FIRST_TOKEN_TIMEOUT_S
+        value: "2.5"
+      - key: DEEPGRAM_API_KEY
+        sync: false
+      - key: LLM_API_KEY
+        sync: false
+      - key: CLERK_SECRET_KEY
+        sync: false       # optional: leave empty to use email + password login
